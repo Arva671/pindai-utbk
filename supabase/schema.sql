@@ -1,9 +1,45 @@
--- Jalankan SQL ini di Supabase Dashboard -> SQL Editor untuk membuat tabel Pindai.
--- Semua tabel menggunakan RLS aktif.
+-- PindaiUTBK by Arva — Schema Supabase (Statistik Anonim + Riwayat Privat per Akun dengan RLS Ketat)
 
-create table if not exists public.scans (
+-- 1. Hapus tabel lama jika ada agar tidak ada data publik terbuka
+drop table if exists public.scans;
+
+-- 2. Tabel statistik anonim (HANYA angka total, tanpa isi soal/foto/chat)
+create table if not exists public.stats (
+  id integer primary key check (id = 1),
+  total_solved bigint not null default 0,
+  updated_at timestamptz not null default now()
+);
+insert into public.stats (id, total_solved) values (1, 0) on conflict (id) do nothing;
+
+alter table public.stats enable row level security;
+drop policy if exists "stats_read_all" on public.stats;
+create policy "stats_read_all" on public.stats for select to anon, authenticated using (true);
+grant select on public.stats to anon, authenticated;
+
+-- Fungsi aman untuk menambah penghitung statistik (+1) tanpa membuka izin UPDATE langsung
+create or replace function public.increment_solved()
+returns bigint
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  new_total bigint;
+begin
+  update public.stats
+     set total_solved = total_solved + 1,
+         updated_at = now()
+   where id = 1
+  returning total_solved into new_total;
+  return coalesce(new_total, 0);
+end;
+$$;
+grant execute on function public.increment_solved() to anon, authenticated;
+
+-- 3. Tabel riwayat privat per akun (HANYA aktif jika pengguna login)
+create table if not exists public.user_scans (
   id uuid primary key default gen_random_uuid(),
-  client_id text not null,
+  user_id uuid not null references auth.users(id) on delete cascade,
   source_type text not null check (source_type in ('camera', 'image', 'pdf', 'url')),
   source_title text default '',
   source_url text default '',
@@ -14,22 +50,23 @@ create table if not exists public.scans (
   reason text default '',
   created_at timestamptz not null default now()
 );
+create index if not exists user_scans_uid_created_idx on public.user_scans (user_id, created_at desc);
 
-create index if not exists scans_client_created_idx on public.scans (client_id, created_at desc);
+alter table public.user_scans enable row level security;
 
-alter table public.scans enable row level security;
+drop policy if exists "user_scans_select_own" on public.user_scans;
+create policy "user_scans_select_own" on public.user_scans
+  for select to authenticated
+  using ((select auth.uid()) = user_id);
 
--- Kebijakan akses berbasis client_id browser (tanpa login wajib) melalui header/filter
-create policy "scans_select_own" on public.scans
-  for select to anon, authenticated
-  using (true);
+drop policy if exists "user_scans_insert_own" on public.user_scans;
+create policy "user_scans_insert_own" on public.user_scans
+  for insert to authenticated
+  with check ((select auth.uid()) = user_id);
 
-create policy "scans_insert_own" on public.scans
-  for insert to anon, authenticated
-  with check (length(client_id) >= 8);
+drop policy if exists "user_scans_delete_own" on public.user_scans;
+create policy "user_scans_delete_own" on public.user_scans
+  for delete to authenticated
+  using ((select auth.uid()) = user_id);
 
-create policy "scans_delete_own" on public.scans
-  for delete to anon, authenticated
-  using (true);
-
-grant select, insert, delete on public.scans to anon, authenticated;
+grant select, insert, delete on public.user_scans to authenticated;

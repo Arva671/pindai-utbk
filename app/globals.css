@@ -511,3 +511,23 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
   color:#fff;font:500 11.5px var(--mono),monospace;
 }
 .snap-pill button:hover{background:rgba(255,255,255,.35)}
+
+/* === AUTH MODAL & STAT === */
+.user-pill{display:inline-flex!important;align-items:center;gap:6px;border-color:var(--accent)!important}
+.u-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;display:inline-block}
+.stat-num{color:var(--accent)!important}
+.google-btn{
+  display:flex;align-items:center;justify-content:center;gap:10px;width:100%;
+  padding:11px 16px;border-radius:12px;border:1px solid var(--line);
+  background:#fff;color:#1a1a1a;font-weight:600;font-size:14px;transition:.15s;
+}
+.google-btn:hover{filter:brightness(.96)}
+.auth-sep{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}
+.auth-sep::before,.auth-sep::after{content:"";flex:1;height:1px;background:var(--line)}
+.auth-form{display:flex;flex-direction:column;gap:10px}
+.auth-form input{
+  width:100%;padding:11px 14px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(0,0,0,.16);outline:0;font-size:15px;
+}
+[data-theme=sun] .auth-form input{background:rgba(0,0,0,.04)}
+.auth-form input:focus{border-color:var(--accent)}

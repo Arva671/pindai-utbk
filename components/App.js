@@ -6,6 +6,10 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } from './detect';
+import {
+  clearUserScansByStatus, fetchUserScans, getTotalSolved, incrementSolved,
+  isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase,
+} from '../lib/supabase';
 
 const Scene = dynamic(() => import('./Scene'), { ssr: false });
 const MiniOrb = dynamic(() => import('./MiniOrb'), { ssr: false });
@@ -56,6 +60,14 @@ export default function App() {
   const [histTab, setHistTab] = useState('answer');
   const [drawer, setDrawer] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPass, setAuthPass] = useState('');
+  const [authMsg, setAuthMsg] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [user, setUser] = useState(null);
+  const [totalSolved, setTotalSolved] = useState(null);
   const [copied, setCopied] = useState(false);
   const [flipX, setFlipX] = useState(false);
   const [pressed3d, setPressed3d] = useState(false);
@@ -74,6 +86,7 @@ export default function App() {
   const carefulRef = useRef(false); carefulRef.current = careful;
   const flipRef = useRef(false); flipRef.current = flipX;
   const chatBusyRef = useRef(false); chatBusyRef.current = chatBusy;
+  const userRef = useRef(null); userRef.current = user;
   const unfreezeTimer = useRef();
 
   const showAlert = useCallback((a, ttl) => {
@@ -89,6 +102,21 @@ export default function App() {
     setFlipX(localStorage.flipX === '1');
     // Di HP/tablet layar sentuh, default pakai kamera belakang ('environment') agar langsung arah ke soal
     if (matchMedia('(pointer: coarse)').matches) facing.current = 'environment';
+    if (isSupabaseConfigured && supabase) {
+      getTotalSolved().then(n => { if (n !== null) setTotalSolved(n); });
+      supabase.auth.getUser().then(({ data }) => {
+        const u = data?.user || null;
+        setUser(u);
+        if (u) fetchUserScans().then(rows => setHist(rows));
+      });
+      const { data: sub } = supabase.auth.onAuthStateChange((_ev, session) => {
+        const u = session?.user || null;
+        setUser(u);
+        if (u) fetchUserScans().then(rows => setHist(rows));
+        else setHist(readHist());
+      });
+      return () => sub?.subscription?.unsubscribe();
+    }
   }, []);
 
   const selectTheme = id => {
@@ -169,9 +197,18 @@ export default function App() {
   });
 
   const pushHist = useCallback((item) => {
-    const h = [item, ...readHist()];
-    try { localStorage.hist = JSON.stringify(h.slice(0, 40)); } catch { localStorage.hist = JSON.stringify(h.slice(0, 12)); }
-    setHist(readHist());
+    const u = userRef.current;
+    if (u) {
+      setHist(prev => [item, ...prev].slice(0, 40));
+      saveUserScan(u.id, item);
+    } else {
+      const h = [item, ...readHist()];
+      try { localStorage.hist = JSON.stringify(h.slice(0, 40)); } catch { localStorage.hist = JSON.stringify(h.slice(0, 12)); }
+      setHist(readHist());
+    }
+    if (item.type === 'answer' && isSupabaseConfigured) {
+      incrementSolved().then(n => { if (n !== null) setTotalSolved(n); });
+    }
   }, []);
 
   /* ---- solve (kamera, foto, PDF, atau URL) ---- */
@@ -497,8 +534,29 @@ export default function App() {
   const shownHist = histTab === 'answer' ? ansHist : errHist;
   const clearCurrentTab = () => {
     const keep = hist.filter(x => histType(x) !== histTab);
-    localStorage.hist = JSON.stringify(keep);
     setHist(keep);
+    if (user) clearUserScansByStatus(user.id, histTab);
+    else localStorage.hist = JSON.stringify(keep);
+  };
+
+  const handleAuthSubmit = async e => {
+    e.preventDefault();
+    setAuthMsg(''); setAuthBusy(true);
+    const fn = authMode === 'signup' ? signUpWithEmail : signInWithEmail;
+    const { data, error: err } = await fn(authEmail.trim(), authPass);
+    setAuthBusy(false);
+    if (err) return setAuthMsg(err.message);
+    if (authMode === 'signup' && !data?.session) {
+      setAuthMsg('Akun dibuat! Cek emailmu untuk konfirmasi, lalu masuk.');
+    } else {
+      setAuthOpen(false); setAuthEmail(''); setAuthPass('');
+    }
+  };
+
+  const handleGoogleAuth = async () => {
+    setAuthMsg(''); setAuthBusy(true);
+    const { error: err } = await signInWithGoogle();
+    if (err) { setAuthBusy(false); setAuthMsg(err.message); }
   };
 
   return (
@@ -550,6 +608,17 @@ export default function App() {
               Tentang
             </button>
             <button className={`ghost ${drawer ? 'on-pill' : ''}`} onClick={() => setDrawer(v => !v)}>Riwayat <span>{hist.length}</span></button>
+            {isSupabaseConfigured && (
+              user ? (
+                <button className="ghost sm user-pill" onClick={() => setAuthOpen(true)} title={`Masuk sebagai ${user.email}`}>
+                  <span className="u-dot" />{(user.user_metadata?.full_name || user.email || 'Akun').split('@')[0].slice(0, 12)}
+                </button>
+              ) : (
+                <button className="ghost sm" onClick={() => { setAuthMsg(''); setAuthOpen(true); }} title="Opsional: masuk untuk sinkron riwayat antar perangkat">
+                  Masuk
+                </button>
+              )
+            )}
           </div>
         </header>
 
@@ -708,7 +777,7 @@ export default function App() {
                 </>
               ) : (
                 <div className="saved-strip glass">
-                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill" title="Hanya tersimpan di browser perangkatmu">🔒 Privat · Lokal</span></div>
+                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill" title={user ? 'Tersinkron privat ke akunmu (RLS ketat)' : 'Hanya tersimpan di browser perangkatmu'}>{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span></div>
                   {!ansHist.length ? (
                     <p className="hint">Belum ada soal tersimpan. Scan kamera atau upload PDF/foto dulu.</p>
                   ) : (
@@ -790,7 +859,10 @@ export default function App() {
         </main>
 
         <footer className="site-foot">
-          <span><b>PindaiUTBK</b> — AI Scan Soal UTBK, PDF, URL &amp; Chatbot Interaktif</span>
+          <span>
+            <b>PindaiUTBK</b> — AI Scan Soal UTBK, PDF, URL &amp; Chatbot
+            {totalSolved !== null && <> · <b className="stat-num">{totalSolved.toLocaleString('id-ID')}</b> soal telah dibantu</>}
+          </span>
           <span>Dibuat oleh <b>Arva</b> · <a className="link-btn" href="https://github.com/Arva671" target="_blank" rel="noreferrer">GitHub @arva671</a> · <button className="link-btn" onClick={() => setAboutOpen(true)}>Panduan &amp; Info</button></span>
         </footer>
       </div>
@@ -813,8 +885,14 @@ export default function App() {
               <li><b>Upload PDF / Foto &amp; Baca URL:</b> Unggah lembar soal PDF/gambar atau tempel tautan soal website langsung di panel kiri.</li>
               <li><b>Catatan Khusus &amp; Chatbot:</b> Tulis instruksi khusus (mis. <em>&ldquo;caranya saja tanpa jawaban&rdquo;</em>) atau lanjut diskusi langsung di kotak chat panel Jawaban.</li>
               <li><b>3 Mode Kosmos 3D:</b> Pilih tema <b>Saturnus</b> (malam), <b>Matahari</b> (terang), atau <b>Tata Surya</b> (cahaya alami), dan klik <b>✦ Lihat Kosmos</b> untuk tampilan layar penuh.</li>
-              <li><b>Privasi 100% Terjaga:</b> Foto soal, jawaban, dan riwayat chat hanya tersimpan lokal di perangkatmu sendiri—tidak disimpan di server atau database mana pun.</li>
+              <li><b>Privasi 100% Terjaga:</b> Tanpa login, semua foto soal &amp; riwayat hanya tersimpan lokal di perangkatmu. Jika memilih login, riwayat disinkronkan dengan Row Level Security ketat sehingga hanya akunmu yang bisa melihatnya.</li>
             </ul>
+            {totalSolved !== null && (
+              <div className="about-credit">
+                <span>Statistik Anonim</span>
+                <b>{totalSolved.toLocaleString('id-ID')} soal terjawab</b>
+              </div>
+            )}
             <div className="about-credit">
               <span>Pembuat &amp; Pengembang</span>
               <a className="gh-link" href="https://github.com/Arva671" target="_blank" rel="noreferrer">
@@ -822,6 +900,44 @@ export default function App() {
                 <b>Arva · GitHub @arva671</b>
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {authOpen && (
+        <div className="modal-bg" onClick={() => setAuthOpen(false)}>
+          <div className="modal glass" onClick={e => e.stopPropagation()} role="dialog" aria-label="Akun PindaiUTBK">
+            <div className="d-head">
+              <b className="serif" style={{ fontSize: 24 }}>{user ? 'Akun Tersambung' : authMode === 'login' ? 'Masuk ke PindaiUTBK' : 'Daftar Akun'}</b>
+              <button className="icon" onClick={() => setAuthOpen(false)} aria-label="Tutup">✕</button>
+            </div>
+            {user ? (
+              <>
+                <p className="about-lead">Masuk sebagai <b>{user.email}</b>. Riwayat soalmu otomatis tersinkron aman antar HP &amp; laptop dan dilindungi RLS ketat (hanya akunmu yang dapat mengaksesnya).</p>
+                <button className="ghost danger-btn" onClick={async () => { await signOutUser(); setAuthOpen(false); }}>Keluar dari akun</button>
+              </>
+            ) : (
+              <>
+                <p className="hint">Opsional — tanpa login aplikasi tetap 100% bisa dipakai gratis &amp; privat lokal. Login hanya jika ingin sinkron riwayat antar perangkat.</p>
+                <button className="google-btn" onClick={handleGoogleAuth} disabled={authBusy}>
+                  <svg viewBox="0 0 24 24" width="18" height="18"><path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/><path fill="#FBBC05" d="M5.3 14.8c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3L1.6 7.4C.6 9.3 0 11.4 0 13.5s.6 4.2 1.6 6.1l3.7-2.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5L1.6 17.1C3.5 21 7.4 24 12 24z"/></svg>
+                  Lanjutkan dengan Google
+                </button>
+                <div className="auth-sep"><span>atau email</span></div>
+                <form className="auth-form" onSubmit={handleAuthSubmit}>
+                  <input type="email" required placeholder="Email kamu" value={authEmail} onChange={e => setAuthEmail(e.target.value)} />
+                  <input type="password" required minLength={6} placeholder="Password (min. 6 karakter)" value={authPass} onChange={e => setAuthPass(e.target.value)} />
+                  <button type="submit" className="primary" disabled={authBusy}>{authBusy ? 'Memproses…' : authMode === 'login' ? 'Masuk' : 'Daftar'}</button>
+                </form>
+                {authMsg && <p className="hint" style={{ color: 'var(--accent)' }}>{authMsg}</p>}
+                <p className="hint" style={{ textAlign: 'center' }}>
+                  {authMode === 'login' ? 'Belum punya akun? ' : 'Sudah punya akun? '}
+                  <button className="link-btn" onClick={() => { setAuthMode(m => m === 'login' ? 'signup' : 'login'); setAuthMsg(''); }}>
+                    {authMode === 'login' ? 'Daftar di sini' : 'Masuk di sini'}
+                  </button>
+                </p>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -842,7 +958,7 @@ export default function App() {
           <div className="d-head">
             <div>
               <b className="serif">Riwayat</b>
-              <span className="db-pill" style={{ marginLeft: 8 }} title="Hanya tersimpan di browser perangkatmu">🔒 Privat · Lokal</span>
+              <span className="db-pill" style={{ marginLeft: 8 }} title={user ? 'Tersinkron privat ke akunmu (RLS ketat)' : 'Hanya tersimpan di browser perangkatmu'}>{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span>
             </div>
             <span>
               {shownHist.length > 0 && <button className="ghost sm" onClick={clearCurrentTab}>Hapus {histTab === 'answer' ? 'jawaban' : 'eror'}</button>}
