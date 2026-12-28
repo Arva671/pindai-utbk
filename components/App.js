@@ -1,0 +1,829 @@
+'use client';
+import dynamic from 'next/dynamic';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
+import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } from './detect';
+import { clearScansByStatus, fetchScans, isSupabaseConfigured, saveScan } from '../lib/supabase';
+
+const Scene = dynamic(() => import('./Scene'), { ssr: false });
+const MiniOrb = dynamic(() => import('./MiniOrb'), { ssr: false });
+
+const MODES = [
+  { id: 'saturn', label: 'Saturnus', title: 'Mode Malam · Planet Saturnus 3D' },
+  { id: 'sun', label: 'Matahari', title: 'Mode Terang · Matahari Panas 3D' },
+  { id: 'orbit', label: 'Tata Surya', title: 'Mode Cahaya Alami · 3 Planet Mengorbit' },
+];
+
+const ETA_DEFAULT = { cepat: 4.5, teliti: 11 };
+const readEta = m => { try { const a = JSON.parse(localStorage['eta_' + m] || '[]'); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : ETA_DEFAULT[m]; } catch { return ETA_DEFAULT[m]; } };
+const pushEta = (m, s) => { try { const a = JSON.parse(localStorage['eta_' + m] || '[]'); a.push(s); localStorage['eta_' + m] = JSON.stringify(a.slice(-5)); } catch {} };
+const readHist = () => { try { return JSON.parse(localStorage.hist || '[]'); } catch { return []; } };
+const isIncompleteAns = s => /soal kurang lengkap|kurang jelas/i.test(String(s || '').slice(0, 140));
+const histType = x => x.type || (x.err || isIncompleteAns(x.ans) ? 'error' : 'answer');
+
+function normalizeMath(md) {
+  return String(md || '')
+    .replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => `$$${m}$$`)
+    .replace(/\\\((.+?)\\\)/g, (_, m) => `$${m}$`);
+}
+
+export default function App() {
+  const [theme, setTheme] = useState('saturn');
+  const [camHidden, setCamHidden] = useState(false);
+  const [zenMode, setZenMode] = useState(false); // lihat 3D kosmos layar penuh tanpa kamera & jawaban
+  const [leftTab, setLeftTab] = useState('camera'); // 'camera' | 'doc'
+  const [activeDoc, setActiveDoc] = useState(null); // { kind: 'image'|'pdf'|'url', title, preview, blobUrl, url }
+  const [urlOpen, setUrlOpen] = useState(false);
+  const [urlInput, setUrlInput] = useState('');
+
+  const [status, setStatus] = useState('idle'); // idle | scanning | streaming | done | error
+  const [live, setLive] = useState(false);
+  const [camErr, setCamErr] = useState('');
+  const [badge, setBadge] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [auto, setAuto] = useState(false);
+  const [careful, setCareful] = useState(false);
+  const [vfState, setVfState] = useState('');
+  const [alertBox, setAlertBox] = useState(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [expected, setExpected] = useState(4.5);
+
+  const [hist, setHist] = useState([]);
+  const [histTab, setHistTab] = useState('answer');
+  const [drawer, setDrawer] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [flipX, setFlipX] = useState(false);
+  const [pressed3d, setPressed3d] = useState(false);
+
+  // Chatbot di container Jawaban
+  const [chatMsgs, setChatMsgs] = useState([]); // [{ role: 'user'|'assistant', text }]
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+
+  const video = useRef(), canvas = useRef(), stream = useRef(), card = useRef(), ansBody = useRef();
+  const facing = useRef('user'), busyRef = useRef(false), ignoreUntil = useRef(0);
+  const abortRef = useRef(null), tStart = useRef(0), alertTimer = useRef();
+  const noteRef = useRef(''); noteRef.current = note;
+  const carefulRef = useRef(false); carefulRef.current = careful;
+  const flipRef = useRef(false); flipRef.current = flipX;
+
+  const showAlert = useCallback((a, ttl) => {
+    setAlertBox(a);
+    clearTimeout(alertTimer.current);
+    if (a && ttl) alertTimer.current = setTimeout(() => setAlertBox(null), ttl);
+  }, []);
+
+  useEffect(() => {
+    const t = document.documentElement.dataset.theme;
+    setTheme(t === 'sun' || t === 'orbit' ? t : 'saturn');
+    setHist(readHist());
+    setFlipX(localStorage.flipX === '1');
+    if (isSupabaseConfigured) {
+      fetchScans().then(rows => {
+        if (rows && rows.length) {
+          setHist(rows);
+          try { localStorage.hist = JSON.stringify(rows.slice(0, 40)); } catch {}
+        }
+      });
+    }
+  }, []);
+
+  const selectTheme = id => {
+    document.documentElement.dataset.theme = id;
+    localStorage.theme = id;
+    setTheme(id);
+  };
+
+  const toggleFlip = () => {
+    setFlipX(v => {
+      const next = !v;
+      localStorage.flipX = next ? '1' : '0';
+      return next;
+    });
+  };
+
+  /* ---- kamera ---- */
+  const startCam = useCallback(async () => {
+    setCamErr('');
+    try {
+      stream.current?.getTracks().forEach(t => t.stop());
+      stream.current = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing.current, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false,
+      });
+      video.current.srcObject = stream.current;
+      await video.current.play();
+      setLive(true);
+      setBadge(`${video.current.videoWidth}×${video.current.videoHeight}`);
+    } catch (e) {
+      setCamErr(e.name === 'NotAllowedError'
+        ? 'Izin kamera ditolak. Izinkan lewat ikon gembok di address bar.'
+        : `Kamera tidak bisa dibuka (${e.name}). Pakai "Upload PDF / Foto".`);
+    }
+  }, []);
+
+  const stopCam = useCallback(() => {
+    stream.current?.getTracks().forEach(t => t.stop());
+    stream.current = null;
+    if (video.current) video.current.srcObject = null;
+    setLive(false);
+    setAuto(false);
+    setBadge('');
+    setVfState('');
+    showAlert(null);
+  }, [showAlert]);
+
+  const flipCam = () => { facing.current = facing.current === 'environment' ? 'user' : 'environment'; startCam(); };
+  useEffect(() => () => {
+    stream.current?.getTracks().forEach(t => t.stop());
+    abortRef.current?.abort();
+  }, []);
+
+  const draw = (src, w, h, max = 1600) => {
+    const s = Math.min(1, max / Math.max(w, h)), c = canvas.current, ctx = c.getContext('2d');
+    c.width = Math.round(w * s); c.height = Math.round(h * s);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (src === video.current && flipRef.current) { ctx.translate(c.width, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(src, 0, 0, c.width, c.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return c.toDataURL('image/jpeg', 0.9);
+  };
+  const grab = () => draw(video.current, video.current.videoWidth, video.current.videoHeight);
+
+  const thumb = url => new Promise(res => {
+    const i = new Image();
+    i.onload = () => { const c = document.createElement('canvas'); c.width = 160; c.height = 120; c.getContext('2d').drawImage(i, 0, 0, 160, 120); res(c.toDataURL('image/jpeg', 0.65)); };
+    i.onerror = () => res('');
+    i.src = url;
+  });
+
+  const pushHist = useCallback((item) => {
+    const h = [item, ...readHist()];
+    try { localStorage.hist = JSON.stringify(h.slice(0, 40)); } catch { localStorage.hist = JSON.stringify(h.slice(0, 12)); }
+    setHist(readHist());
+    if (isSupabaseConfigured) saveScan(item);
+  }, []);
+
+  /* ---- solve (kamera, foto, PDF, atau URL) ---- */
+  const cancelSolve = () => { abortRef.current?.abort(); };
+
+  const solveSource = useCallback(async ({ image, file, url, sourceType = 'camera', title = '', previewImg = '' }) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const t0 = performance.now(); tStart.current = t0;
+    const mode = carefulRef.current ? 'teliti' : 'cepat';
+    setExpected(readEta(mode)); setElapsed(0); showAlert(null);
+    setStatus('scanning'); setError(''); setAnswer(''); setChatMsgs([]);
+    setBadge(sourceType === 'pdf' ? 'Membaca PDF…' : sourceType === 'url' ? 'Membaca halaman…' : 'Membaca soal…');
+
+    try {
+      const r = await fetch('/api/solve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image, file, url, note: noteRef.current, mode }),
+        signal: ctrl.signal,
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || 'Terjadi kesalahan pada server.');
+      }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let acc = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!acc) {
+          setStatus('streaming');
+          setBadge(`Mulai menjawab · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+        }
+        acc += dec.decode(value, { stream: true });
+        setAnswer(acc);
+      }
+      if (!acc.trim()) throw new Error('AI tidak mengembalikan jawaban. Coba ulang.');
+      const dur = (performance.now() - t0) / 1000;
+      setStatus('done');
+      pushEta(mode, dur);
+      setBadge(`Selesai · ${dur.toFixed(1)} detik`);
+      const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
+      const inc = isIncompleteAns(acc);
+      pushHist({
+        t: Date.now(), sourceType, title, url: url || '', img: t, ans: acc,
+        type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '',
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        setStatus('idle'); setBadge('Dibatalkan');
+      } else {
+        setError(e.message); setStatus('error'); setBadge('Gagal');
+        const t = image ? await thumb(image).catch(() => '') : '';
+        pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: '', err: e.message, type: 'error', reason: 'Eror' });
+      }
+    } finally {
+      busyRef.current = false;
+      abortRef.current = null;
+      ignoreUntil.current = performance.now() + 1400;
+    }
+  }, [showAlert, pushHist]);
+
+  /* ---- hitung mundur estimasi ---- */
+  useEffect(() => {
+    if (status !== 'scanning' && status !== 'streaming') return;
+    const id = setInterval(() => setElapsed((performance.now() - tStart.current) / 1000), 100);
+    return () => clearInterval(id);
+  }, [status]);
+
+  const shoot = useCallback(() => {
+    if (!(stream.current && live)) return;
+    try {
+      const { text, sharp, light } = analyzeFrame(video.current);
+      if (light < TH.dark) showAlert({ type: 'warn', msg: 'Terlalu gelap', tip: 'Tambah cahaya agar soal terbaca jelas.' }, 3200);
+      else if (text < 0.08) showAlert({ type: 'warn', msg: 'Soal tidak terdeteksi', tip: 'Dekatkan kamera ke soal sampai teks masuk bingkai.' }, 3200);
+      else if (sharp < TH.sharp) showAlert({ type: 'warn', msg: 'Gambar agak buram', tip: 'Tahan stabil dan sesuaikan jarak fokus.' }, 3200);
+    } catch {}
+    const img = grab();
+    setActiveDoc({ kind: 'image', title: 'Hasil Scan Kamera', preview: img });
+    solveSource({ image: img, sourceType: 'camera', title: 'Scan Kamera' });
+  }, [live, solveSource, showAlert]);
+
+  useEffect(() => {
+    const k = e => {
+      if (e.code === 'Space' && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName) && !camHidden && !zenMode && leftTab === 'camera') {
+        e.preventDefault();
+        shoot();
+      }
+    };
+    addEventListener('keydown', k);
+    return () => removeEventListener('keydown', k);
+  }, [shoot, camHidden, zenMode, leftTab]);
+
+  /* ---- upload PDF atau Foto ---- */
+  const onFile = e => {
+    const f = e.target.files[0]; if (!f) return;
+    e.target.value = '';
+    if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
+      if (f.size > 12 * 1024 * 1024) {
+        setError('Ukuran PDF maksimal 12 MB.'); setStatus('error'); return;
+      }
+      const blobUrl = URL.createObjectURL(f);
+      const fr = new FileReader();
+      fr.onload = () => {
+        setActiveDoc({ kind: 'pdf', title: f.name, blobUrl });
+        setLeftTab('doc');
+        solveSource({ file: fr.result, sourceType: 'pdf', title: f.name });
+      };
+      fr.readAsDataURL(f);
+      return;
+    }
+    const i = new Image();
+    i.onload = () => {
+      const dataUrl = draw(i, i.width, i.height);
+      setActiveDoc({ kind: 'image', title: f.name, preview: dataUrl });
+      setLeftTab('doc');
+      solveSource({ image: dataUrl, sourceType: 'image', title: f.name, previewImg: dataUrl });
+    };
+    i.src = URL.createObjectURL(f);
+  };
+
+  /* ---- baca soal dari URL website ---- */
+  const submitUrl = e => {
+    e.preventDefault();
+    const u = urlInput.trim();
+    if (!u) return;
+    setActiveDoc({ kind: 'url', title: u.replace(/^https?:\/\//, '').slice(0, 48), url: u });
+    setLeftTab('doc');
+    setUrlOpen(false);
+    solveSource({ url: u, sourceType: 'url', title: u });
+  };
+
+  /* ---- chatbot di container Jawaban ---- */
+  const sendChat = async e => {
+    e.preventDefault();
+    const q = chatInput.trim();
+    if (!q || chatBusy || status === 'scanning' || status === 'streaming') return;
+    setChatInput('');
+    const nextMsgs = [...chatMsgs, { role: 'user', text: q }];
+    setChatMsgs([...nextMsgs, { role: 'assistant', text: '' }]);
+    setChatBusy(true);
+    setStatus('streaming');
+
+    try {
+      const r = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: nextMsgs,
+          context: answer,
+          mode: carefulRef.current ? 'teliti' : 'cepat',
+        }),
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || 'Gagal menghubungi chatbot.');
+      }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let acc = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        acc += dec.decode(value, { stream: true });
+        setChatMsgs([...nextMsgs, { role: 'assistant', text: acc }]);
+        if (ansBody.current) ansBody.current.scrollTop = ansBody.current.scrollHeight;
+      }
+      setStatus('done');
+    } catch (err) {
+      setChatMsgs([...nextMsgs, { role: 'assistant', text: `**Gagal:** ${err.message}` }]);
+      setStatus('error');
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  /* ---- auto scan: tunggu deteksi wajah siap + cek transisi teks tajam ---- */
+  useEffect(() => {
+    if (!auto || !live || camHidden || zenMode || leftTab !== 'camera') { setAlertBox(null); setVfState(''); return; }
+    let dead = false, det = null, detReady = false, face = 0, lastFaceAt = 0, prev = null, last = null, stable = 0, lastHint = '';
+    const hint = (msg, st, al) => {
+      const key = msg + '|' + (al?.msg || '');
+      if (key !== lastHint) { lastHint = key; setBadge(al ? '' : msg); setVfState(st); setAlertBox(al || null); }
+    };
+    hint('Menyiapkan deteksi wajah…', 'wait');
+    loadFaceDetector()
+      .then(d => { if (!dead) { det = d; detReady = true; hint('Arahkan kamera ke soal…', 'wait'); } })
+      .catch(() => { if (!dead) { detReady = true; hint('Arahkan kamera ke soal…', 'wait'); } });
+
+    const faceId = setInterval(() => {
+      const v = video.current;
+      if (det && v?.videoWidth && !busyRef.current) {
+        try {
+          const r = faceRatio(det, v);
+          face = r;
+          if (r > TH.faceArea) lastFaceAt = performance.now();
+        } catch {}
+      }
+    }, 280);
+
+    const id = setInterval(() => {
+      const v = video.current;
+      if (dead || !v?.videoWidth || busyRef.current || performance.now() < ignoreUntil.current) { prev = null; stable = 0; return; }
+      if (!detReady) { stable = 0; return hint('Menyiapkan deteksi wajah…', 'wait'); }
+
+      const sig = signature(v);
+      const moving = prev ? sigDiff(sig, prev) > 5 : true;
+      prev = sig;
+      const { text, sharp, light } = analyzeFrame(v);
+      const faceActive = face > TH.faceArea || (performance.now() - lastFaceAt < 1200);
+
+      if (faceActive && text < TH.faceOverride) {
+        stable = 0;
+        return hint('', 'face', { type: 'danger', msg: 'Wajah terdeteksi — bukan soal', tip: 'Arahkan kamera ke soal. Wajah tidak akan discan.' });
+      }
+      if (light < TH.dark) {
+        stable = 0;
+        return hint('', 'wait', { type: 'warn', msg: 'Terlalu gelap', tip: 'Tambah cahaya agar soal terbaca jelas.' });
+      }
+      if (text < TH.text) {
+        stable = 0;
+        return hint('', 'wait', { type: 'warn', msg: 'Soal belum terdeteksi', tip: 'Dekatkan soal ke dalam bingkai kamera.' });
+      }
+      if (moving) { stable = 0; return hint('Tahan sebentar…', 'wait'); }
+      if (sharp < TH.sharp) {
+        stable = 0;
+        return hint('', 'wait', { type: 'warn', msg: 'Tulisan belum tajam', tip: 'Dekatkan soal & tahan stabil sampai fokus.' });
+      }
+      if (last && sigDiff(sig, last) < 10) return hint('Soal sudah discan — ganti soal berikutnya', 'wait');
+      hint('Soal terbaca jelas · memotret…', 'ready');
+      if (++stable >= 2) {
+        stable = 0; last = sig;
+        const img = grab();
+        setActiveDoc({ kind: 'image', title: 'Hasil Auto-scan', preview: img });
+        solveSource({ image: img, sourceType: 'camera', title: 'Auto-scan' });
+      }
+    }, 250);
+
+    return () => { dead = true; clearInterval(id); clearInterval(faceId); setBadge(''); setVfState(''); setAlertBox(null); };
+  }, [auto, live, camHidden, zenMode, leftTab, solveSource]);
+
+  /* ---- tilt 3D frame interaktif ---- */
+  const tilt = e => {
+    const el = card.current; if (!el) return;
+    const r = el.getBoundingClientRect();
+    const x = Math.max(-0.5, Math.min(0.5, (e.clientX - r.left) / r.width - 0.5));
+    const y = Math.max(-0.5, Math.min(0.5, (e.clientY - r.top) / r.height - 0.5));
+    const z = pressed3d ? -10 : 0;
+    el.style.transform = `translateZ(${z}px) rotateY(${x * 13}deg) rotateX(${-y * 13}deg)`;
+    el.style.setProperty('--mx', `${(x + 0.5) * 100}%`);
+    el.style.setProperty('--my', `${(y + 0.5) * 100}%`);
+  };
+  const untilt = () => {
+    setPressed3d(false);
+    if (card.current) {
+      card.current.style.transform = '';
+      card.current.style.setProperty('--mx', '50%');
+      card.current.style.setProperty('--my', '15%');
+    }
+  };
+
+  const openHistItem = x => {
+    setChatMsgs([]);
+    if (x.err && !x.ans) { setAnswer(''); setError(x.err); setStatus('error'); }
+    else { setError(''); setAnswer(x.ans); setStatus('done'); }
+    if (x.img) {
+      setActiveDoc({ kind: 'image', title: x.title || 'Soal Tersimpan', preview: x.img });
+    } else if (x.url) {
+      setActiveDoc({ kind: 'url', title: x.title || x.url, url: x.url });
+    } else if (x.sourceType === 'pdf') {
+      setActiveDoc({ kind: 'pdf', title: x.title || 'Dokumen PDF', blobUrl: '' });
+    }
+    setDrawer(false);
+  };
+
+  const copy = async () => { await navigator.clipboard.writeText(answer); setCopied(true); setTimeout(() => setCopied(false), 1200); };
+
+  const isBusy = status === 'scanning' || status === 'streaming' || chatBusy;
+  const showBigOrb = status === 'scanning' && !answer && !chatMsgs.length;
+  const remain = Math.max(0, expected - elapsed);
+  const etaText = status === 'streaming'
+    ? (remain > 0.5 ? `Menulis jawaban · ≈ ${remain.toFixed(1)} dtk` : 'Menulis jawaban…')
+    : remain > 0.5 ? `≈ ${remain.toFixed(1)} detik lagi` : 'Hampir selesai…';
+  const stage = status === 'streaming' ? 2 : elapsed < 0.7 ? 0 : 1;
+  const pct = Math.min(95, (elapsed / Math.max(expected, 1)) * 100);
+  const isIncomplete = isIncompleteAns(answer);
+  const ansHist = hist.filter(x => histType(x) === 'answer');
+  const errHist = hist.filter(x => histType(x) === 'error');
+  const shownHist = histTab === 'answer' ? ansHist : errHist;
+  const clearCurrentTab = () => {
+    const keep = hist.filter(x => histType(x) !== histTab);
+    localStorage.hist = JSON.stringify(keep);
+    setHist(keep);
+    if (isSupabaseConfigured) clearScansByStatus(histTab);
+  };
+
+  return (
+    <>
+      <div className="bg"><Scene status={status} mode={theme} /></div>
+      <div className="ambient" />
+      <div className="grain" />
+
+      {/* Dock mengambang saat Mode Kosmos (tanpa kamera & jawaban) */}
+      <div className={`zen-dock glass ${zenMode ? 'show' : ''}`}>
+        <div className="mode-bar">
+          {MODES.map(m => (
+            <button key={m.id} className={theme === m.id ? 'active' : ''} onClick={() => selectTheme(m.id)}>
+              <span className={`dot dot-${m.id}`} />{m.label}
+            </button>
+          ))}
+        </div>
+        <button className="primary sm-btn" onClick={() => setZenMode(false)}>Kembali ke PindaiUTBK</button>
+      </div>
+
+      <div className={`page ${zenMode ? 'zen' : ''}`}>
+        <header className="top">
+          <div className="brand-wrap">
+            <div className="brand">
+              <span className="mark" />
+              <b>PindaiUTBK</b>
+              <span className="by-arva">by Arva</span>
+            </div>
+          </div>
+
+          <div className="actions">
+            <div className="mode-bar glass" role="tablist" aria-label="Pilih mode tampilan 3D">
+              {MODES.map(m => (
+                <button
+                  key={m.id}
+                  role="tab"
+                  aria-selected={theme === m.id}
+                  className={theme === m.id ? 'active' : ''}
+                  onClick={() => selectTheme(m.id)}
+                  title={m.title}
+                >
+                  <span className={`dot dot-${m.id}`} />{m.label}
+                </button>
+              ))}
+            </div>
+            <button className="ghost sm" onClick={() => setZenMode(true)} title="Sembunyikan kamera & jawaban untuk melihat kosmos 3D layar penuh">
+              ✦ Lihat Kosmos
+            </button>
+            <button className="ghost sm" onClick={() => setAboutOpen(true)} title="Tentang PindaiUTBK & cara pakai">
+              Tentang
+            </button>
+            <button className="ghost" onClick={() => setDrawer(true)}>Riwayat <span>{hist.length}</span></button>
+          </div>
+        </header>
+
+        <main className={`workspace ${camHidden ? 'cam-hidden' : ''}`}>
+          <button
+            className={`cam-reopen glass ${camHidden && !zenMode ? 'show' : ''}`}
+            onClick={() => setCamHidden(false)}
+            title="Tampilkan panel kamera / soal"
+            aria-label="Tampilkan panel kamera / soal"
+          >
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="9 6 15 12 9 18" />
+            </svg>
+            <span>{leftTab === 'doc' ? 'Soal' : 'Kamera'}</span>
+          </button>
+
+          <section className="scanner" aria-hidden={camHidden}>
+            <div className="scanner-inner">
+              {/* Switch panel kiri: Kamera <-> Lihat Soal */}
+              <div className="panel-switch">
+                <div className="seg glass" role="tablist">
+                  <button role="tab" aria-selected={leftTab === 'camera'} className={leftTab === 'camera' ? 'active' : ''} onClick={() => setLeftTab('camera')}>
+                    Kamera
+                  </button>
+                  <button role="tab" aria-selected={leftTab === 'doc'} className={leftTab === 'doc' ? 'active' : ''} onClick={() => setLeftTab('doc')}>
+                    Lihat Soal {ansHist.length > 0 && <span>{ansHist.length}</span>}
+                  </button>
+                </div>
+                <div className="quick-src">
+                  <label className="ghost sm">Upload PDF / Foto<input type="file" accept="image/*,application/pdf,.pdf" hidden onChange={onFile} /></label>
+                  <button className={`ghost sm ${urlOpen ? 'on-pill' : ''}`} onClick={() => setUrlOpen(v => !v)}>Baca URL</button>
+                </div>
+              </div>
+
+              {urlOpen && (
+                <form className="url-bar glass" onSubmit={submitUrl}>
+                  <input
+                    type="url"
+                    required
+                    value={urlInput}
+                    onChange={e => setUrlInput(e.target.value)}
+                    placeholder="Tempel link halaman soal, mis. https://..."
+                  />
+                  <button type="submit" className="primary sm-btn" disabled={isBusy}>Baca</button>
+                </form>
+              )}
+
+              <div
+                className="stage"
+                onPointerMove={tilt}
+                onPointerLeave={untilt}
+                onPointerDown={() => setPressed3d(true)}
+                onPointerUp={() => setPressed3d(false)}
+              >
+                <div className={`vf-bezel ${pressed3d ? 'pressed' : ''}`} ref={card}>
+                  <div className="vf-border-glow" />
+                  <div className="vf-rim" />
+                  <button
+                    className="cam-edge-toggle"
+                    onClick={e => { e.stopPropagation(); setCamHidden(true); }}
+                    onPointerDown={e => e.stopPropagation()}
+                    title="Sembunyikan panel kiri ke sidebar"
+                    aria-label="Sembunyikan panel kiri ke sidebar"
+                  >
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                      <polyline points="15 6 9 12 15 18" />
+                    </svg>
+                  </button>
+
+                  {/* VIEW 1: KAMERA */}
+                  <div data-st={vfState} className={`vf ${live ? 'live' : ''} ${isBusy ? 'busy' : ''} ${leftTab !== 'camera' ? 'hidden-view' : ''}`}>
+                    <video ref={video} playsInline muted style={{ transform: flipX ? 'scaleX(-1)' : 'none' }} />
+                    <div className="frame"><i /><i /><i /><i /></div>
+                    <div className="scanline" />
+                    {!live && (
+                      <div className="empty">
+                        <p className="serif">Arahkan kamera ke soal.</p>
+                        <button className="primary" onClick={startCam}>Nyalakan kamera</button>
+                        {camErr && <small>{camErr}</small>}
+                      </div>
+                    )}
+                    {live && (
+                      <button
+                        className={`mirror ${flipX ? 'on' : ''}`}
+                        onClick={toggleFlip}
+                        aria-pressed={flipX}
+                        title="Klik jika tulisan soal terlihat terbalik kiri-kanan"
+                      >
+                        ⇆ {flipX ? 'Teks Dibalik' : 'Normal'}
+                      </button>
+                    )}
+                    {badge && <div className="badge">{badge}</div>}
+                    {alertBox && (
+                      <div className={`alert ${alertBox.type}`} role="alert">
+                        <span className="ic">{alertBox.type === 'danger' ? '✕' : '!'}</span>
+                        <div><b>{alertBox.msg}</b><small>{alertBox.tip}</small></div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* VIEW 2: LIHAT SOAL (PDF / FOTO / URL TERSIMPAN) */}
+                  {leftTab === 'doc' && (
+                    <div className="vf doc-view">
+                      {!activeDoc && (
+                        <div className="empty">
+                          <p className="serif">Belum ada file soal dibuka.</p>
+                          <label className="primary" style={{ cursor: 'pointer' }}>Upload PDF / Foto<input type="file" accept="image/*,application/pdf,.pdf" hidden onChange={onFile} /></label>
+                          <small style={{ color: 'var(--muted)' }}>Atau pilih soal tersimpan di bawah.</small>
+                        </div>
+                      )}
+                      {activeDoc?.kind === 'image' && <img className="doc-img" src={activeDoc.preview} alt={activeDoc.title} />}
+                      {activeDoc?.kind === 'pdf' && (
+                        activeDoc.blobUrl
+                          ? <iframe className="doc-pdf" src={activeDoc.blobUrl} title={activeDoc.title} />
+                          : <div className="empty"><p className="serif">{activeDoc.title}</p><small>Pratinjau PDF hanya tersedia selama sesi ini. Unggah ulang jika ingin melihat halamannya.</small></div>
+                      )}
+                      {activeDoc?.kind === 'url' && (
+                        <div className="empty">
+                          <p className="serif">Soal dari Website</p>
+                          <a className="doc-link" href={activeDoc.url} target="_blank" rel="noreferrer">{activeDoc.url}</a>
+                        </div>
+                      )}
+                      {activeDoc && <div className="badge">{activeDoc.title}</div>}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {leftTab === 'camera' ? (
+                <>
+                  <div className="controls">
+                    <button className="shutter" onClick={shoot} disabled={!live || isBusy} aria-label="Scan soal"><span /></button>
+                    <div className="side">
+                      <label className="toggle"><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} disabled={!live} /><span className="sw" /><span>Auto-scan <em>deteksi soal, abaikan wajah</em></span></label>
+                      <label className="toggle"><input type="checkbox" checked={careful} onChange={e => setCareful(e.target.checked)} /><span className="sw" /><span>Mode teliti <em>lebih akurat, lebih lambat</em></span></label>
+                      <div className="row">
+                        {live ? (
+                          <button className="ghost sm danger-btn" onClick={stopCam}>Matikan kamera</button>
+                        ) : (
+                          <button className="ghost sm" onClick={startCam}>Nyalakan kamera</button>
+                        )}
+                        <button className="ghost sm" onClick={flipCam}>Ganti kamera</button>
+                      </div>
+                    </div>
+                  </div>
+                  <input className="note glass" value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder={'Catatan khusus ke AI, mis. "jangan kasih jawaban langsung, caranya aja"'} />
+                  <p className="hint"><kbd>Spasi</kbd> untuk scan · pastikan seluruh soal dan pilihan masuk bingkai</p>
+                </>
+              ) : (
+                <div className="saved-strip glass">
+                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill">{isSupabaseConfigured ? '● Supabase' : '○ Lokal'}</span></div>
+                  {!ansHist.length ? (
+                    <p className="hint">Belum ada soal tersimpan. Scan kamera atau upload PDF/foto dulu.</p>
+                  ) : (
+                    <div className="s-list">
+                      {ansHist.slice(0, 10).map(x => (
+                        <button key={x.t} className="s-chip" onClick={() => openHistItem(x)}>
+                          {x.img ? <img src={x.img} alt="" /> : <span className="s-badge">{x.sourceType === 'pdf' ? 'PDF' : 'URL'}</span>}
+                          <span>{x.title || x.ans.replace(/[*#$]/g, '').slice(0, 32)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="answer glass">
+            <div className="a-head">
+              <span className="label">Jawaban & Chat</span>
+              {!showBigOrb && <div className="mini-orb"><MiniOrb status={status} mode={theme} /></div>}
+              {isBusy && <span className="eta-s">{etaText}</span>}
+              {!isBusy && isIncomplete && <span className="warn-pill">Soal kurang lengkap</span>}
+              <span className="grow" />
+              {isBusy && !chatBusy && <button className="ghost sm" onClick={cancelSolve}>Batal</button>}
+              {answer && !isBusy && <button className="ghost sm" onClick={copy}>{copied ? 'Tersalin' : 'Salin'}</button>}
+            </div>
+
+            <div className={`a-body ${answer ? 'md' : ''}`} ref={ansBody}>
+              {showBigOrb && (
+                <div className="thinking">
+                  <div className="big-orb"><MiniOrb status={status} mode={theme} /></div>
+                  <p className="serif eta">{etaText}</p>
+                  <ol className="steps">
+                    {['Mengirim soal', 'Membaca isi', 'Menyusun jawaban'].map((s, i) => (
+                      <li key={s} className={i < stage ? 'done' : i === stage ? 'now' : ''}>{s}</li>
+                    ))}
+                  </ol>
+                  <div className="bar"><i style={{ width: pct + '%' }} /></div>
+                </div>
+              )}
+              {status === 'error' && !chatMsgs.length && <p className="err"><b>Gagal:</b> {error}</p>}
+              {!isBusy && status !== 'error' && !answer && !chatMsgs.length && (
+                <div className="placeholder">
+                  <p className="serif">Belum ada soal.</p>
+                  <p>Scan lewat kamera, upload PDF/foto, tempel URL, atau langsung ketik pertanyaan di kotak chat bawah.</p>
+                </div>
+              )}
+              {answer && <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(answer)}</ReactMarkdown>}
+
+              {chatMsgs.length > 0 && (
+                <div className="chat-thread">
+                  {chatMsgs.map((m, i) => (
+                    <div key={i} className={`bubble ${m.role}`}>
+                      <span className="b-who">{m.role === 'user' ? 'Kamu' : 'PindaiUTBK AI'}</span>
+                      <div className="md">
+                        {m.text
+                          ? <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(m.text)}</ReactMarkdown>
+                          : <span className="hint">Mengetik…</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Input Chatbot selalu siap di bawah container Jawaban */}
+            <form className="chat-bar" onSubmit={sendChat}>
+              <input
+                value={chatInput}
+                onChange={e => setChatInput(e.target.value)}
+                placeholder={answer ? 'Tanya lanjutan tentang soal ini…' : 'Ketik pertanyaan atau soal langsung di sini…'}
+                disabled={isBusy}
+                maxLength={1200}
+              />
+              <button type="submit" className="primary sm-btn" disabled={isBusy || !chatInput.trim()}>Kirim</button>
+            </form>
+          </section>
+        </main>
+
+        <footer className="site-foot">
+          <span><b>PindaiUTBK</b> — AI Scan Soal UTBK, PDF, URL &amp; Chatbot Interaktif</span>
+          <span>Dibuat oleh <b>Arva</b> · <button className="link-btn" onClick={() => setAboutOpen(true)}>Panduan &amp; Info</button></span>
+        </footer>
+      </div>
+
+      {aboutOpen && (
+        <div className="modal-bg" onClick={() => setAboutOpen(false)}>
+          <div className="modal glass" onClick={e => e.stopPropagation()} role="dialog" aria-label="Tentang PindaiUTBK by Arva">
+            <div className="d-head">
+              <div>
+                <b className="serif" style={{ fontSize: 26 }}>PindaiUTBK</b>
+                <span className="by-arva" style={{ marginLeft: 10 }}>by Arva</span>
+              </div>
+              <button className="icon" onClick={() => setAboutOpen(false)} aria-label="Tutup">✕</button>
+            </div>
+            <p className="about-lead">
+              <b>PindaiUTBK</b> adalah asisten belajar AI untuk menjawab dan membahas soal UTBK, matematika, fisika, kimia, biologi, penalaran, hingga tugas sekolah secara cepat dan akurat dengan rumus LaTeX.
+            </p>
+            <ul className="about-list">
+              <li><b>Kamera &amp; Auto-scan Pintar:</b> Arahkan soal ke kamera—deteksi wajah ML memastikan wajahmu tidak ikut terscan, dan foto otomatis diambil saat tulisan soal tajam.</li>
+              <li><b>Upload PDF / Foto &amp; Baca URL:</b> Unggah lembar soal PDF/gambar atau tempel tautan soal website langsung di panel kiri.</li>
+              <li><b>Catatan Khusus &amp; Chatbot:</b> Tulis instruksi khusus (mis. <em>&ldquo;caranya saja tanpa jawaban&rdquo;</em>) atau lanjut diskusi langsung di kotak chat panel Jawaban.</li>
+              <li><b>3 Mode Kosmos 3D:</b> Pilih tema <b>Saturnus</b> (malam), <b>Matahari</b> (terang), atau <b>Tata Surya</b> (cahaya alami), dan klik <b>✦ Lihat Kosmos</b> untuk tampilan layar penuh.</li>
+            </ul>
+            <div className="about-credit">
+              <span>Pembuat &amp; Pengembang</span>
+              <b>Arva (@arva671)</b>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {drawer && (
+        <aside className="drawer glass">
+          <div className="d-head">
+            <div>
+              <b className="serif">Riwayat</b>
+              <span className="db-pill" style={{ marginLeft: 8 }}>{isSupabaseConfigured ? '● Supabase' : '○ Lokal'}</span>
+            </div>
+            <span>
+              {shownHist.length > 0 && <button className="ghost sm" onClick={clearCurrentTab}>Hapus {histTab === 'answer' ? 'jawaban' : 'eror'}</button>}
+              {' '}
+              <button className="icon" onClick={() => setDrawer(false)} aria-label="Tutup">✕</button>
+            </span>
+          </div>
+          <div className="h-tabs" role="tablist">
+            <button role="tab" aria-selected={histTab === 'answer'} className={histTab === 'answer' ? 'active' : ''} onClick={() => setHistTab('answer')}>
+              Jawaban <span>{ansHist.length}</span>
+            </button>
+            <button role="tab" aria-selected={histTab === 'error'} className={histTab === 'error' ? 'active err-tab' : ''} onClick={() => setHistTab('error')}>
+              Eror <span>{errHist.length}</span>
+            </button>
+          </div>
+          {!shownHist.length && (
+            <p className="hint">{histTab === 'answer' ? 'Belum ada riwayat jawaban.' : 'Belum ada riwayat eror.'}</p>
+          )}
+          {shownHist.map(x => {
+            const isErr = histType(x) === 'error';
+            const preview = x.err ? x.err : (x.ans || '').replace(/[*#$]/g, '').slice(0, 140);
+            return (
+              <div key={x.t} className={`h-item ${isErr ? 'is-err' : ''}`} onClick={() => openHistItem(x)}>
+                {x.img ? <img src={x.img} alt="" /> : <div className="h-thumb-tag">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'IMG'}</div>}
+                <div>
+                  <div className="h-meta">
+                    <small>{new Date(x.t).toLocaleString('id-ID')}</small>
+                    {isErr && <span className="h-tag">{x.reason || (x.err ? 'Eror' : 'Kurang lengkap')}</span>}
+                  </div>
+                  <p>{preview}</p>
+                </div>
+              </div>
+            );
+          })}
+        </aside>
+      )}
+      <canvas ref={canvas} hidden />
+    </>
+  );
+}

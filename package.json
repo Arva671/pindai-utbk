@@ -1,0 +1,24 @@
+{
+  "name": "pindai-utbk",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('public/mediapipe',{recursive:true});for(const f of fs.readdirSync('node_modules/@mediapipe/tasks-vision/wasm'))if(f.startsWith('vision_'))fs.copyFileSync(p.join('node_modules/@mediapipe/tasks-vision/wasm',f),p.join('public/mediapipe',f));\"",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0",
+    "@react-three/drei": "^10.0.0",
+    "@react-three/fiber": "^9.0.0",
+    "katex": "^0.16.11",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^9.0.1",
+    "rehype-katex": "^7.0.1",
+    "remark-math": "^6.0.0",
+    "three": "^0.171.0"
+  }
+}
