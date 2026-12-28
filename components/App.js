@@ -88,6 +88,8 @@ export default function App() {
     setTheme(t === 'sun' || t === 'orbit' ? t : 'saturn');
     setHist(readHist());
     setFlipX(localStorage.flipX === '1');
+    // Di HP/tablet layar sentuh, default pakai kamera belakang ('environment') agar langsung arah ke soal
+    if (matchMedia('(pointer: coarse)').matches) facing.current = 'environment';
     if (isSupabaseConfigured) {
       fetchScans().then(rows => {
         if (rows && rows.length) {
