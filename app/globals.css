@@ -46,8 +46,6 @@ kbd{font:12px var(--mono),monospace;border:1px solid var(--line);border-bottom-w
 .brand{display:flex;align-items:center;gap:10px}
 .brand b{font:600 25px var(--serif),serif;letter-spacing:-.02em}
 .brand i{font:11px var(--mono),monospace;color:var(--muted);font-style:normal;text-transform:uppercase;letter-spacing:.12em}
-.mark{width:14px;height:14px;border:2px solid var(--accent);border-radius:3px;position:relative}
-.mark::after{content:"";position:absolute;inset:3px;background:var(--accent);border-radius:1px}
 .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 
 .sidebar-btn{border-radius:12px!important;width:38px;height:38px;transition:.2s}
@@ -212,11 +210,14 @@ kbd{font:12px var(--mono),monospace;border:1px solid var(--line);border-bottom-w
 
 /* === CONTROLS === */
 .controls{display:flex;align-items:center;gap:20px}
-.shutter{width:76px;height:76px;border-radius:50%;border:2px solid var(--ink);background:var(--glass);padding:6px;transition:.15s;flex:none;box-shadow:0 14px 24px -10px rgba(0,0,0,.4)}
+.shutter{width:76px;height:76px;border-radius:50%;border:2.5px solid var(--ink);background:rgba(15,18,28,.86);padding:6px;transition:.15s;flex:none;box-shadow:0 14px 26px -10px rgba(0,0,0,.55)}
+[data-theme=sun] .shutter{background:#fff8ee;border-color:#1d150e;box-shadow:0 12px 24px -8px rgba(100,35,5,.45)}
 .shutter span{display:block;width:100%;height:100%;border-radius:50%;background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--accent),#fff 35%),var(--accent) 62%);transition:.15s}
+[data-theme=sun] .shutter span{background:radial-gradient(circle at 35% 30%,#ff6a2b,#c23606 68%)}
 .shutter:hover:not(:disabled) span{transform:scale(.92)}
 .shutter:active:not(:disabled) span{transform:scale(.8)}
-.shutter:disabled{opacity:.4;cursor:not-allowed}
+.shutter:disabled{opacity:.78;cursor:not-allowed}
+.shutter:disabled span{filter:saturate(.35) brightness(.85)}
 .side{display:flex;flex-direction:column;gap:9px}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 label.ghost{cursor:pointer}

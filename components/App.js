@@ -523,7 +523,6 @@ export default function App() {
         <header className="top">
           <div className="brand-wrap">
             <div className="brand">
-              <span className="mark" />
               <b>PindaiUTBK</b>
               <span className="by-arva">by Arva</span>
             </div>
