@@ -60,6 +60,8 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [flipX, setFlipX] = useState(false);
   const [pressed3d, setPressed3d] = useState(false);
+  const [frozenImg, setFrozenImg] = useState(''); // bekukan foto yg baru terjepret agar user bisa langsung turunkan HP
+  const [flash, setFlash] = useState(false);
 
   // Chatbot di container Jawaban
   const [chatMsgs, setChatMsgs] = useState([]); // [{ role: 'user'|'assistant', text }]
@@ -72,6 +74,8 @@ export default function App() {
   const noteRef = useRef(''); noteRef.current = note;
   const carefulRef = useRef(false); carefulRef.current = careful;
   const flipRef = useRef(false); flipRef.current = flipX;
+  const chatBusyRef = useRef(false); chatBusyRef.current = chatBusy;
+  const unfreezeTimer = useRef();
 
   const showAlert = useCallback((a, ttl) => {
     setAlertBox(a);
@@ -134,10 +138,18 @@ export default function App() {
     if (video.current) video.current.srcObject = null;
     setLive(false);
     setAuto(false);
+    setFrozenImg('');
     setBadge('');
     setVfState('');
     showAlert(null);
   }, [showAlert]);
+
+  const snapFreeze = useCallback((img) => {
+    clearTimeout(unfreezeTimer.current);
+    setFrozenImg(img);
+    setFlash(true);
+    setTimeout(() => setFlash(false), 260);
+  }, []);
 
   const flipCam = () => { facing.current = facing.current === 'environment' ? 'user' : 'environment'; startCam(); };
   useEffect(() => () => {
@@ -251,7 +263,9 @@ export default function App() {
       if (abortRef.current === ctrl) {
         busyRef.current = false;
         abortRef.current = null;
-        ignoreUntil.current = performance.now() + 1400;
+        ignoreUntil.current = performance.now() + 1800;
+        clearTimeout(unfreezeTimer.current);
+        unfreezeTimer.current = setTimeout(() => setFrozenImg(''), 2200);
       }
     }
   }, [showAlert, pushHist]);
@@ -272,9 +286,10 @@ export default function App() {
       else if (sharp < TH.sharp) showAlert({ type: 'warn', msg: 'Gambar agak buram', tip: 'Tahan stabil dan sesuaikan jarak fokus.' }, 3200);
     } catch {}
     const img = grab();
+    snapFreeze(img);
     setActiveDoc({ kind: 'image', title: 'Hasil Scan Kamera', preview: img });
     solveSource({ image: img, sourceType: 'camera', title: 'Scan Kamera', force: true });
-  }, [live, solveSource, showAlert]);
+  }, [live, solveSource, showAlert, snapFreeze]);
 
   useEffect(() => {
     const k = e => {
@@ -395,14 +410,19 @@ export default function App() {
 
     const id = setInterval(() => {
       const v = video.current;
-      if (dead || !v?.videoWidth || busyRef.current || performance.now() < ignoreUntil.current) { prev = null; stable = 0; return; }
+      if (dead || !v?.videoWidth || busyRef.current || chatBusyRef.current || performance.now() < ignoreUntil.current) { prev = null; stable = 0; return; }
+      // Jeda otomatis saat pengguna sedang mengetik di chat / catatan agar tidak tiba-tiba scan wajah!
+      if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
+        stable = 0;
+        return hint('Auto-scan jeda saat mengetik…', 'wait');
+      }
       if (!detReady) { stable = 0; return hint('Menyiapkan deteksi wajah…', 'wait'); }
 
       const sig = signature(v);
-      const moving = prev ? sigDiff(sig, prev) > 5 : true;
+      const moving = prev ? sigDiff(sig, prev) > 4.5 : true;
       prev = sig;
-      const { text, sharp, light } = analyzeFrame(v);
-      const faceActive = face > TH.faceArea || (performance.now() - lastFaceAt < 1200);
+      const { text, sharp, light, skin } = analyzeFrame(v);
+      const faceActive = face > TH.faceArea || (performance.now() - lastFaceAt < 1500) || (skin > TH.skinCenter && text < 0.28);
 
       if (faceActive && text < TH.faceOverride) {
         stable = 0;
@@ -414,25 +434,26 @@ export default function App() {
       }
       if (text < TH.text) {
         stable = 0;
-        return hint('', 'wait', { type: 'warn', msg: 'Soal belum terdeteksi', tip: 'Dekatkan soal ke dalam bingkai kamera.' });
+        return hint('', 'wait', { type: 'warn', msg: 'Soal belum terdeteksi', tip: 'Dekatkan soal ke dalam bingkai kamera sampai teks jelas.' });
       }
       if (moving) { stable = 0; return hint('Tahan sebentar…', 'wait'); }
       if (sharp < TH.sharp) {
         stable = 0;
-        return hint('', 'wait', { type: 'warn', msg: 'Tulisan belum tajam', tip: 'Dekatkan soal & tahan stabil sampai fokus.' });
+        return hint('', 'wait', { type: 'warn', msg: 'Tulisan belum tajam / buram', tip: 'Tahan stabil & sesuaikan jarak sampai tulisan fokus.' });
       }
-      if (last && sigDiff(sig, last) < 10) return hint('Soal sudah discan — ganti soal berikutnya', 'wait');
-      hint('Soal terbaca jelas · memotret…', 'ready');
+      if (last && sigDiff(sig, last) < 10) return hint('Soal sudah terjepret — ganti soal berikutnya', 'wait');
+      hint('Soal jelas & tajam · menjepret otomatis…', 'ready');
       if (++stable >= 2) {
         stable = 0; last = sig;
         const img = grab();
-        setActiveDoc({ kind: 'image', title: 'Hasil Auto-scan', preview: img });
-        solveSource({ image: img, sourceType: 'camera', title: 'Auto-scan' });
+        snapFreeze(img);
+        setActiveDoc({ kind: 'image', title: 'Hasil Auto-jepret', preview: img });
+        solveSource({ image: img, sourceType: 'camera', title: 'Auto-jepret' });
       }
     }, 250);
 
     return () => { dead = true; clearInterval(id); clearInterval(faceId); setBadge(''); setVfState(''); setAlertBox(null); };
-  }, [auto, live, camHidden, zenMode, leftTab, solveSource]);
+  }, [auto, live, camHidden, zenMode, leftTab, solveSource, snapFreeze]);
 
   /* ---- tilt 3D frame interaktif ---- */
   const tilt = e => {
@@ -611,6 +632,14 @@ export default function App() {
                   {/* VIEW 1: KAMERA */}
                   <div data-st={vfState} className={`vf ${live ? 'live' : ''} ${isBusy ? 'busy' : ''} ${leftTab !== 'camera' ? 'hidden-view' : ''}`}>
                     <video ref={video} playsInline muted style={{ transform: flipX ? 'scaleX(-1)' : 'none' }} />
+                    {frozenImg && <img className="frozen-snap" src={frozenImg} alt="Soal terjepret" />}
+                    {flash && <div className="cam-flash" />}
+                    {frozenImg && (
+                      <div className="snap-pill">
+                        <span>✓ Terjepret! HP boleh diturunkan</span>
+                        <button onClick={() => setFrozenImg('')}>Lanjut kamera</button>
+                      </div>
+                    )}
                     <div className="frame"><i /><i /><i /><i /></div>
                     <div className="scanline" />
                     {!live && (
