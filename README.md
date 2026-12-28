@@ -8,7 +8,7 @@
 - **Switch Panel `Kamera` ↔ `Lihat Soal`:** Beralih antara tampilan kamera 3D interaktif dan penampil soal/dokumen tersimpan.
 - **Chatbot di Container Jawaban:** Tanyakan pembahasan lanjutan atau ketik soal langsung dengan dukungan rumus LaTeX (KaTeX).
 - **3 Mode 3D Kosmik:** **Saturnus** (malam), **Matahari** (terang), dan **Tata Surya** (3 planet mengorbit dengan cahaya alami) yang berputar lebih cepat saat AI berpikir, plus mode **✦ Lihat Kosmos** layar penuh.
-- **Riwayat Terpisah & Cloud Sync:** Riwayat **Jawaban** dan **Eror** dipisahkan dan tersinkronisasi ke database **Supabase**.
+- **Riwayat Terpisah & 100% Privat:** Riwayat **Jawaban** dan **Eror** dipisahkan dan hanya disimpan secara lokal di perangkat masing-masing pengguna (tidak dikirim ke server/database).
 
 ## Tech Stack
 - **Frontend:** Next.js 15 (App Router), React 19, Three.js, `@react-three/fiber`, `@react-three/drei`, KaTeX, `react-markdown`

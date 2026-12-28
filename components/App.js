@@ -6,7 +6,6 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } from './detect';
-import { clearScansByStatus, fetchScans, isSupabaseConfigured, saveScan } from '../lib/supabase';
 
 const Scene = dynamic(() => import('./Scene'), { ssr: false });
 const MiniOrb = dynamic(() => import('./MiniOrb'), { ssr: false });
@@ -90,14 +89,6 @@ export default function App() {
     setFlipX(localStorage.flipX === '1');
     // Di HP/tablet layar sentuh, default pakai kamera belakang ('environment') agar langsung arah ke soal
     if (matchMedia('(pointer: coarse)').matches) facing.current = 'environment';
-    if (isSupabaseConfigured) {
-      fetchScans().then(rows => {
-        if (rows && rows.length) {
-          setHist(rows);
-          try { localStorage.hist = JSON.stringify(rows.slice(0, 40)); } catch {}
-        }
-      });
-    }
   }, []);
 
   const selectTheme = id => {
@@ -181,7 +172,6 @@ export default function App() {
     const h = [item, ...readHist()];
     try { localStorage.hist = JSON.stringify(h.slice(0, 40)); } catch { localStorage.hist = JSON.stringify(h.slice(0, 12)); }
     setHist(readHist());
-    if (isSupabaseConfigured) saveScan(item);
   }, []);
 
   /* ---- solve (kamera, foto, PDF, atau URL) ---- */
@@ -509,7 +499,6 @@ export default function App() {
     const keep = hist.filter(x => histType(x) !== histTab);
     localStorage.hist = JSON.stringify(keep);
     setHist(keep);
-    if (isSupabaseConfigured) clearScansByStatus(histTab);
   };
 
   return (
@@ -720,7 +709,7 @@ export default function App() {
                 </>
               ) : (
                 <div className="saved-strip glass">
-                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill">{isSupabaseConfigured ? '● Supabase' : '○ Lokal'}</span></div>
+                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill" title="Hanya tersimpan di browser perangkatmu">🔒 Privat · Lokal</span></div>
                   {!ansHist.length ? (
                     <p className="hint">Belum ada soal tersimpan. Scan kamera atau upload PDF/foto dulu.</p>
                   ) : (
@@ -825,6 +814,7 @@ export default function App() {
               <li><b>Upload PDF / Foto &amp; Baca URL:</b> Unggah lembar soal PDF/gambar atau tempel tautan soal website langsung di panel kiri.</li>
               <li><b>Catatan Khusus &amp; Chatbot:</b> Tulis instruksi khusus (mis. <em>&ldquo;caranya saja tanpa jawaban&rdquo;</em>) atau lanjut diskusi langsung di kotak chat panel Jawaban.</li>
               <li><b>3 Mode Kosmos 3D:</b> Pilih tema <b>Saturnus</b> (malam), <b>Matahari</b> (terang), atau <b>Tata Surya</b> (cahaya alami), dan klik <b>✦ Lihat Kosmos</b> untuk tampilan layar penuh.</li>
+              <li><b>Privasi 100% Terjaga:</b> Foto soal, jawaban, dan riwayat chat hanya tersimpan lokal di perangkatmu sendiri—tidak disimpan di server atau database mana pun.</li>
             </ul>
             <div className="about-credit">
               <span>Pembuat &amp; Pengembang</span>
@@ -853,7 +843,7 @@ export default function App() {
           <div className="d-head">
             <div>
               <b className="serif">Riwayat</b>
-              <span className="db-pill" style={{ marginLeft: 8 }}>{isSupabaseConfigured ? '● Supabase' : '○ Lokal'}</span>
+              <span className="db-pill" style={{ marginLeft: 8 }} title="Hanya tersimpan di browser perangkatmu">🔒 Privat · Lokal</span>
             </div>
             <span>
               {shownHist.length > 0 && <button className="ghost sm" onClick={clearCurrentTab}>Hapus {histTab === 'answer' ? 'jawaban' : 'eror'}</button>}
