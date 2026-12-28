@@ -328,8 +328,19 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
   }
   .cam-edge-toggle svg{transform:rotate(90deg)}
   .cam-edge-toggle:hover{transform:translateX(50%) translateY(-2px) translateZ(38px)}
-  .cam-reopen{top:auto;bottom:20px;left:14px;transform:translateY(140%);border-radius:999px;border-left:1px solid var(--line);padding:10px 16px}
-  .cam-reopen.show{transform:translateY(0)}
+  .cam-reopen{
+    position:static;transform:none;left:auto;top:auto;bottom:auto;
+    width:100%;justify-content:center;
+    border-radius:14px;border-left:1px solid var(--line);
+    max-height:0;padding:0 16px;margin:0;overflow:hidden;border-width:0;
+    opacity:0;pointer-events:none;
+    transition:max-height .38s cubic-bezier(.22,1,.36,1), padding .35s ease, margin .35s ease, opacity .3s ease;
+  }
+  .cam-reopen.show{
+    max-height:54px;padding:10px 16px;margin-bottom:12px;border-width:1px;
+    opacity:1;pointer-events:auto;transform:none;
+  }
+  .cam-reopen svg{transform:rotate(90deg)}
   /* Di HP/tablet, sembunyikan handle riwayat saat tertutup agar tidak menimpa kamera */
   .drawer{width:min(410px,calc(100vw - 32px))}
   .drawer:not(.open) .hist-edge-toggle{opacity:0;pointer-events:none}
