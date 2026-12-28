@@ -173,8 +173,11 @@ export default function App() {
   /* ---- solve (kamera, foto, PDF, atau URL) ---- */
   const cancelSolve = () => { abortRef.current?.abort(); };
 
-  const solveSource = useCallback(async ({ image, file, url, sourceType = 'camera', title = '', previewImg = '' }) => {
-    if (busyRef.current) return;
+  const solveSource = useCallback(async ({ image, file, url, sourceType = 'camera', title = '', previewImg = '', force = false }) => {
+    if (busyRef.current) {
+      if (!force) return;
+      abortRef.current?.abort();
+    }
     busyRef.current = true;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -184,6 +187,13 @@ export default function App() {
     setExpected(readEta(mode)); setElapsed(0); showAlert(null);
     setStatus('scanning'); setError(''); setAnswer(''); setChatMsgs([]);
     setBadge(sourceType === 'pdf' ? 'Membaca PDF…' : sourceType === 'url' ? 'Membaca halaman…' : 'Membaca soal…');
+
+    let acc = '';
+    let idleTimer = null;
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { if (acc.trim()) ctrl.abort('stream-idle'); }, 4500);
+    };
 
     try {
       const r = await fetch('/api/solve', {
@@ -197,7 +207,6 @@ export default function App() {
         throw new Error(j.error || 'Terjadi kesalahan pada server.');
       }
       const reader = r.body.getReader(), dec = new TextDecoder();
-      let acc = '';
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -207,7 +216,9 @@ export default function App() {
         }
         acc += dec.decode(value, { stream: true });
         setAnswer(acc);
+        armIdle();
       }
+      clearTimeout(idleTimer);
       if (!acc.trim()) throw new Error('AI tidak mengembalikan jawaban. Coba ulang.');
       const dur = (performance.now() - t0) / 1000;
       setStatus('done');
@@ -220,17 +231,28 @@ export default function App() {
         type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '',
       });
     } catch (e) {
-      if (e.name === 'AbortError') {
-        setStatus('idle'); setBadge('Dibatalkan');
+      clearTimeout(idleTimer);
+      if (ctrl.signal.reason === 'stream-idle' && acc.trim()) {
+        const dur = (performance.now() - t0) / 1000;
+        setStatus('done');
+        setBadge(`Selesai · ${dur.toFixed(1)} detik`);
+        const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
+        const inc = isIncompleteAns(acc);
+        pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: acc, type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
+      } else if (e.name === 'AbortError') {
+        if (abortRef.current === ctrl) { setStatus('idle'); setBadge('Dibatalkan'); }
       } else {
         setError(e.message); setStatus('error'); setBadge('Gagal');
         const t = image ? await thumb(image).catch(() => '') : '';
         pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: '', err: e.message, type: 'error', reason: 'Eror' });
       }
     } finally {
-      busyRef.current = false;
-      abortRef.current = null;
-      ignoreUntil.current = performance.now() + 1400;
+      clearTimeout(idleTimer);
+      if (abortRef.current === ctrl) {
+        busyRef.current = false;
+        abortRef.current = null;
+        ignoreUntil.current = performance.now() + 1400;
+      }
     }
   }, [showAlert, pushHist]);
 
@@ -251,7 +273,7 @@ export default function App() {
     } catch {}
     const img = grab();
     setActiveDoc({ kind: 'image', title: 'Hasil Scan Kamera', preview: img });
-    solveSource({ image: img, sourceType: 'camera', title: 'Scan Kamera' });
+    solveSource({ image: img, sourceType: 'camera', title: 'Scan Kamera', force: true });
   }, [live, solveSource, showAlert]);
 
   useEffect(() => {
@@ -278,7 +300,7 @@ export default function App() {
       fr.onload = () => {
         setActiveDoc({ kind: 'pdf', title: f.name, blobUrl });
         setLeftTab('doc');
-        solveSource({ file: fr.result, sourceType: 'pdf', title: f.name });
+        solveSource({ file: fr.result, sourceType: 'pdf', title: f.name, force: true });
       };
       fr.readAsDataURL(f);
       return;
@@ -288,7 +310,7 @@ export default function App() {
       const dataUrl = draw(i, i.width, i.height);
       setActiveDoc({ kind: 'image', title: f.name, preview: dataUrl });
       setLeftTab('doc');
-      solveSource({ image: dataUrl, sourceType: 'image', title: f.name, previewImg: dataUrl });
+      solveSource({ image: dataUrl, sourceType: 'image', title: f.name, previewImg: dataUrl, force: true });
     };
     i.src = URL.createObjectURL(f);
   };
@@ -301,7 +323,7 @@ export default function App() {
     setActiveDoc({ kind: 'url', title: u.replace(/^https?:\/\//, '').slice(0, 48), url: u });
     setLeftTab('doc');
     setUrlOpen(false);
-    solveSource({ url: u, sourceType: 'url', title: u });
+    solveSource({ url: u, sourceType: 'url', title: u, force: true });
   };
 
   /* ---- chatbot di container Jawaban ---- */
@@ -516,7 +538,7 @@ export default function App() {
             <button className="ghost sm" onClick={() => setAboutOpen(true)} title="Tentang PindaiUTBK & cara pakai">
               Tentang
             </button>
-            <button className="ghost" onClick={() => setDrawer(true)}>Riwayat <span>{hist.length}</span></button>
+            <button className={`ghost ${drawer ? 'on-pill' : ''}`} onClick={() => setDrawer(v => !v)}>Riwayat <span>{hist.length}</span></button>
           </div>
         </header>
 
@@ -648,7 +670,7 @@ export default function App() {
               {leftTab === 'camera' ? (
                 <>
                   <div className="controls">
-                    <button className="shutter" onClick={shoot} disabled={!live || isBusy} aria-label="Scan soal"><span /></button>
+                    <button className="shutter" onClick={shoot} disabled={!live} aria-label="Scan soal"><span /></button>
                     <div className="side">
                       <label className="toggle"><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} disabled={!live} /><span className="sw" /><span>Auto-scan <em>deteksi soal, abaikan wajah</em></span></label>
                       <label className="toggle"><input type="checkbox" checked={careful} onChange={e => setCareful(e.target.checked)} /><span className="sw" /><span>Mode teliti <em>lebih akurat, lebih lambat</em></span></label>
@@ -750,7 +772,7 @@ export default function App() {
 
         <footer className="site-foot">
           <span><b>PindaiUTBK</b> — AI Scan Soal UTBK, PDF, URL &amp; Chatbot Interaktif</span>
-          <span>Dibuat oleh <b>Arva</b> · <button className="link-btn" onClick={() => setAboutOpen(true)}>Panduan &amp; Info</button></span>
+          <span>Dibuat oleh <b>Arva</b> · <a className="link-btn" href="https://github.com/Arva671" target="_blank" rel="noreferrer">GitHub @arva671</a> · <button className="link-btn" onClick={() => setAboutOpen(true)}>Panduan &amp; Info</button></span>
         </footer>
       </div>
 
@@ -775,14 +797,28 @@ export default function App() {
             </ul>
             <div className="about-credit">
               <span>Pembuat &amp; Pengembang</span>
-              <b>Arva (@arva671)</b>
+              <a className="gh-link" href="https://github.com/Arva671" target="_blank" rel="noreferrer">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.06.79 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+                <b>Arva · GitHub @arva671</b>
+              </a>
             </div>
           </div>
         </div>
       )}
 
-      {drawer && (
-        <aside className="drawer glass">
+      {/* Sidebar Riwayat dengan animasi halus & tombol toggle menempel di border kiri */}
+      <aside className={`drawer glass ${drawer ? 'open' : ''}`} aria-hidden={!drawer}>
+        <button
+          className="hist-edge-toggle"
+          onClick={() => setDrawer(v => !v)}
+          title={drawer ? 'Sembunyikan riwayat' : 'Buka riwayat'}
+          aria-label={drawer ? 'Sembunyikan riwayat' : 'Buka riwayat'}
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            {drawer ? <polyline points="9 6 15 12 9 18" /> : <polyline points="15 6 9 12 15 18" />}
+          </svg>
+        </button>
+        <div className="drawer-scroll">
           <div className="d-head">
             <div>
               <b className="serif">Riwayat</b>
@@ -821,8 +857,8 @@ export default function App() {
               </div>
             );
           })}
-        </aside>
-      )}
+        </div>
+      </aside>
       <canvas ref={canvas} hidden />
     </>
   );

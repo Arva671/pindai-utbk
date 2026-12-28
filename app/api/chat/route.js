@@ -49,11 +49,13 @@ export async function POST(req) {
   });
 
   const extractLine = line => {
-    if (!line.startsWith('data:')) return '';
+    if (!line.startsWith('data:')) return { text: '', done: false };
     try {
       const j = JSON.parse(line.slice(5));
-      return (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
-    } catch { return ''; }
+      const c = j.candidates?.[0];
+      const text = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+      return { text, done: Boolean(c?.finishReason) };
+    } catch { return { text: '', done: false }; }
   };
 
   for (const model of models) {
@@ -75,18 +77,22 @@ export async function POST(req) {
           if (done) {
             if (buf.trim()) {
               const tail = extractLine(buf.trim());
-              if (tail) ctrl.enqueue(enc.encode(tail));
+              if (tail.text) ctrl.enqueue(enc.encode(tail.text));
             }
             return ctrl.close();
           }
           buf += dec.decode(value, { stream: true });
           const lines = buf.split('\n'); buf = lines.pop();
           for (const l of lines) {
-            const t = extractLine(l.trim());
-            if (t) ctrl.enqueue(enc.encode(t));
+            const parsed = extractLine(l.trim());
+            if (parsed.text) ctrl.enqueue(enc.encode(parsed.text));
+            if (parsed.done) {
+              reader.cancel().catch(() => {});
+              return ctrl.close();
+            }
           }
         },
-        cancel() { reader.cancel(); },
+        cancel() { reader.cancel().catch(() => {}); },
       });
       return new Response(stream, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Model': model } });
     } catch (e) {
