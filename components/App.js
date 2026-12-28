@@ -614,8 +614,12 @@ export default function App() {
                   <span className="u-dot" />{(user.user_metadata?.full_name || user.email || 'Akun').split('@')[0].slice(0, 12)}
                 </button>
               ) : (
-                <button className="ghost sm" onClick={() => { setAuthMsg(''); setAuthOpen(true); }} title="Opsional: masuk untuk sinkron riwayat antar perangkat">
-                  Masuk
+                <button className="auth-cta" onClick={() => { setAuthMsg(''); setAuthMode('login'); setAuthOpen(true); }} title="Opsional: masuk atau daftar akun untuk sinkron riwayat antar perangkat">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                    <circle cx="12" cy="7" r="4" />
+                  </svg>
+                  Masuk / Daftar
                 </button>
               )
             )}

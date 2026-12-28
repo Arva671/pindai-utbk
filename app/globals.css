@@ -358,7 +358,8 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
   .actions{width:100%;gap:8px;flex-wrap:wrap}
   .mode-bar{flex:1 0 100%;width:100%;justify-content:space-between;overflow:hidden}
   .mode-bar button{flex:1;justify-content:center;padding:6px 6px;font-size:12px;gap:5px;white-space:nowrap}
-  .actions>.ghost{flex:1;text-align:center;padding:7px 8px;font-size:12px;white-space:nowrap}
+  .actions>.ghost{flex:1 1 30%;text-align:center;padding:7px 8px;font-size:12px;white-space:nowrap}
+  .actions>.auth-cta{flex:1 0 100%;justify-content:center;padding:8px 12px;font-size:12.5px}
 
   .panel-switch{width:100%;gap:8px}
   .seg{flex:1 1 auto;justify-content:space-between}
@@ -513,6 +514,14 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
 .snap-pill button:hover{background:rgba(255,255,255,.35)}
 
 /* === AUTH MODAL & STAT === */
+.auth-cta{
+  display:inline-flex;align-items:center;gap:7px;padding:7px 16px;border-radius:999px;border:0;
+  background:var(--accent);color:var(--accent-ink);font:600 13px var(--sans),sans-serif;
+  box-shadow:0 8px 20px -8px color-mix(in srgb,var(--accent),transparent 35%);
+  transition:.18s ease;white-space:nowrap;
+}
+.auth-cta:hover{filter:brightness(1.08);transform:translateY(-1px)}
+.auth-cta:active{transform:translateY(0)}
 .user-pill{display:inline-flex!important;align-items:center;gap:6px;border-color:var(--accent)!important}
 .u-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;display:inline-block}
 .stat-num{color:var(--accent)!important}
