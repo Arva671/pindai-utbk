@@ -1,4 +1,4 @@
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://pindaiutbk.vercel.app').replace(/\/$/, '');
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://pindai-utbk.vercel.app').replace(/\/$/, '');
 
 export default function sitemap() {
   const lastModified = new Date();

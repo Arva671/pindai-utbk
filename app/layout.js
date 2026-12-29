@@ -5,7 +5,7 @@ const serif = Fraunces({ subsets: ['latin'], variable: '--serif', axes: ['opsz']
 const sans = Geist({ subsets: ['latin'], variable: '--sans' });
 const mono = Geist_Mono({ subsets: ['latin'], variable: '--mono' });
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://pindaiutbk.vercel.app').replace(/\/$/, '');
+const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://pindai-utbk.vercel.app').replace(/\/$/, '');
 
 export const metadata = {
   metadataBase: new URL(SITE_URL),
@@ -41,13 +41,9 @@ export const metadata = {
     title: 'PindaiUTBK by Arva — AI Scan Soal & Pembahasan Instan',
     description: 'Tunjukkan soal ke kamera, unggah PDF/foto, atau tempel URL — AI langsung membahas lengkap dengan rumus LaTeX. Dibuat oleh Arva.',
   },
-  ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
-    ? {
-        verification: {
-          google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION,
-        },
-      }
-    : {}),
+  verification: {
+    google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || '_ACbNZGDT4Ggik4h2h1kuPM1nhoM88l-0UUVKyF7iac',
+  },
 };
 
 const themeScript = `(function(){var t=localStorage.theme;if(t==='dark')t='saturn';if(t==='light')t='sun';if(t!=='saturn'&&t!=='sun'&&t!=='orbit'){t=matchMedia('(prefers-color-scheme: dark)').matches?'saturn':'sun';}document.documentElement.dataset.theme=t;})()`;
