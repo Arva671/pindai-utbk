@@ -331,7 +331,11 @@ export default function App() {
     setTimeout(() => setFlash(false), 260);
   }, []);
 
-  const flipCam = () => { facing.current = facing.current === 'environment' ? 'user' : 'environment'; startCam(); };
+  const flipCam = () => {
+    facing.current = facing.current === 'environment' ? 'user' : 'environment';
+    if (facing.current === 'user') setAuto(false); // kamera depan: matikan auto-scan agar lebih aman
+    startCam();
+  };
   useEffect(() => () => {
     stream.current?.getTracks().forEach(t => t.stop());
     abortRef.current?.abort();
@@ -616,18 +620,20 @@ export default function App() {
 
     const faceId = setInterval(() => {
       const v = video.current;
-      if (det && v?.videoWidth && !busyRef.current) {
+      if (det && v && v.readyState >= 2 && v.videoWidth && !busyRef.current) {
         try {
           const r = faceRatio(det, v);
           face = r;
           if (r > TH.faceArea) lastFaceAt = performance.now();
-        } catch {}
+        } catch {
+          face = 0; // cegah alert wajah nyangkut jika ada error sementara
+        }
       }
     }, 280);
 
     const id = setInterval(() => {
       const v = video.current;
-      if (dead || !v?.videoWidth || busyRef.current || chatBusyRef.current || performance.now() < ignoreUntil.current) { prev = null; stable = 0; return; }
+      if (dead || !v || v.readyState < 2 || !v.videoWidth || busyRef.current || chatBusyRef.current || performance.now() < ignoreUntil.current) { prev = null; stable = 0; return; }
       if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
         stable = 0;
         return hint('Auto-scan jeda saat mengetik…', 'wait');
@@ -638,11 +644,11 @@ export default function App() {
       const moving = prev ? sigDiff(sig, prev) > 4.5 : true;
       prev = sig;
       const { text, sharp, light, skin } = analyzeFrame(v);
-      const faceActive = face > TH.faceArea || (performance.now() - lastFaceAt < 1500) || (skin > TH.skinCenter && text < 0.28);
+      const faceActive = face > TH.faceArea || (performance.now() - lastFaceAt < 900) || (skin > TH.skinCenter && text < 0.22);
 
       if (faceActive && text < TH.faceOverride) {
         stable = 0;
-        return hint('', 'face', { type: 'danger', msg: 'Wajah terdeteksi — bukan soal', tip: 'Arahkan kamera ke soal. Wajah tidak akan discan.' });
+        return hint('', 'face', { type: 'danger', msg: 'Wajah di dalam bingkai — Auto-scan ditahan', tip: 'Arahkan bingkai ke soal, atau tekan tombol foto bulat secara manual.' });
       }
       if (light < TH.dark) {
         stable = 0;

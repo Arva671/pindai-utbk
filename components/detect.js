@@ -1,14 +1,14 @@
-// Deteksi di browser:
-// 1. Wajah: MediaPipe BlazeFace (ML) + cadangan deteksi warna kulit YCbCr di area tengah.
-// 2. Soal tajam: menghitung baris yang punya >= 4 transisi stroke huruf tajam (terang-gelap-terang-gelap)
-//    pada latar terang — rambut/wajah/baju hanya punya 1-2 tepi sehingga tidak pernah salah dianggap soal.
+// Deteksi di browser (khusus area dalam bingkai / Center Crop ROI):
+// 1. Wajah: MediaPipe BlazeFace dijalankan HANYA pada potongan tengah bingkai (ROI).
+//    Blokir hanya jika luas wajah > 25% area bingkai DAN titik tengah wajah berada di dalam bingkai.
+// 2. Soal tajam: menghitung baris dengan >= 4 transisi stroke huruf tajam pada latar terang.
 export const TH = {
   text: 0.14,         // minimal fraksi sel tengah yang berisi baris huruf nyata
-  sharp: 58,          // minimal ketajaman (varian Laplacian) agar tidak menjepret soal buram
+  sharp: 58,          // minimal ketajaman (varian Laplacian)
   dark: 42,           // minimal kecerahan rata-rata
-  faceArea: 0.025,    // wajah sekecil 2.5% frame langsung memblokir auto-scan
-  skinCenter: 0.16,   // cadangan: >16% piksel warna kulit di tengah frame tanpa teks padat -> blokir
-  faceOverride: 0.42, // hanya jika teks soal sangat padat & jelas di tengah, wajah di belakang HP diabaikan
+  faceArea: 0.25,     // blokir HANYA jika luas wajah > 25% dari area bingkai (ROI)
+  skinCenter: 0.42,   // cadangan kulit tinggi (>42% ROI tanpa teks) agar tangan/pipi pinggir tidak memblokir
+  faceOverride: 0.35, // jika teks soal jelas di dalam bingkai, wajah di belakang tetap diabaikan
 };
 
 let detectorPromise = null;
@@ -20,7 +20,7 @@ export function loadFaceDetector() {
     const make = delegate => FaceDetector.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: '/models/face.tflite', delegate },
       runningMode: 'VIDEO',
-      minDetectionConfidence: 0.35,
+      minDetectionConfidence: 0.5,
     });
     try { return await make('GPU'); } catch { return await make('CPU'); }
   })().catch(e => { detectorPromise = null; throw e; });
@@ -33,12 +33,19 @@ let ctx = null;
 if (cv) { cv.width = W; cv.height = H; ctx = cv.getContext('2d', { willReadFrequently: true }); }
 const gray = new Float32Array(W * H);
 
+// Canvas khusus Center Crop ROI (area 10%..90% bingkai kamera) untuk deteksi wajah
+const ROI_W = 320, ROI_H = 240;
+const roiCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+let roiCtx = null;
+if (roiCv) { roiCv.width = ROI_W; roiCv.height = ROI_H; roiCtx = roiCv.getContext('2d', { willReadFrequently: true }); }
+
 export function analyzeFrame(video) {
-  if (!ctx || !video?.videoWidth) return { text: 0, sharp: 0, light: 0, skin: 0 };
+  if (!ctx || !video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+    return { text: 0, sharp: 0, light: 0, skin: 0 };
+  }
   ctx.drawImage(video, 0, 0, W, H);
   const d = ctx.getImageData(0, 0, W, H).data;
 
-  // Area tengah (margin 10% tepi diabaikan)
   const x0 = Math.floor(W * 0.1), x1 = Math.floor(W * 0.9);
   const y0 = Math.floor(H * 0.1), y1 = Math.floor(H * 0.9);
   const rw = x1 - x0, rh = y1 - y0;
@@ -50,7 +57,6 @@ export function analyzeFrame(video) {
       const p = y * W + x, i = p * 4;
       const r = d[i], g = d[i + 1], b = d[i + 2];
       gray[p] = 0.299 * r + 0.587 * g + 0.114 * b;
-      // Cek warna kulit (YCbCr) di area tengah sebagai pengaman tambahan anti-wajah
       if (x >= x0 && x < x1 && y >= y0 && y < y1) {
         centerPx++;
         const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
@@ -60,7 +66,6 @@ export function analyzeFrame(video) {
     }
   }
 
-  // Analisis tiap sel: cari baris yang punya >= 4 transisi stroke huruf (teks cetak/layar HP)
   let textyCells = 0, lapSum = 0, lapSq = 0, lapN = 0, lum = 0;
   for (let cy = 0; cy < GY; cy++) {
     const sy0 = Math.floor(y0 + cy * ch), sy1 = Math.floor(y0 + (cy + 1) * ch);
@@ -76,7 +81,6 @@ export function analyzeFrame(video) {
           if (g < cMin) cMin = g;
           if (g > cMax) cMax = g;
 
-          // Hitung perubahan arah kecerahan tajam (stroke huruf hitam-putih-hitam)
           const diff = gray[i + 1] - gray[i - 1];
           if (diff > 34 && dir !== 1) { transitions++; dir = 1; }
           else if (diff < -34 && dir !== -1) { transitions++; dir = -1; }
@@ -84,13 +88,11 @@ export function analyzeFrame(video) {
           const lap = gray[i - 1] + gray[i + 1] + gray[i - W] + gray[i + W] - 4 * g;
           lapSum += lap; lapSq += lap * lap; lapN++;
         }
-        // Baris huruf nyata minimal punya 4 transisi terang<->gelap dalam 1 sel (lebar 32px)
         if (transitions >= 4) strokeRows++;
       }
 
       const contrast = cMax - cMin;
       const rowRatio = strokeRows / Math.max(1, sy1 - sy0);
-      // Sel teks valid: latar terang (cMax > 130), kontras jelas (> 62), dan minimal 18% barisnya berupa baris huruf
       if (cMax > 130 && contrast > 62 && rowRatio >= 0.18) textyCells++;
     }
   }
@@ -108,7 +110,7 @@ const tiny = typeof document !== 'undefined' ? document.createElement('canvas') 
 let tctx = null;
 if (tiny) { tiny.width = 48; tiny.height = 36; tctx = tiny.getContext('2d', { willReadFrequently: true }); }
 export function signature(video) {
-  if (!tctx || !video?.videoWidth) return new Uint8ClampedArray(48 * 36 * 4);
+  if (!tctx || !video || video.readyState < 2 || !video.videoWidth) return new Uint8ClampedArray(48 * 36 * 4);
   tctx.drawImage(video, 0, 0, 48, 36);
   return new Uint8ClampedArray(tctx.getImageData(0, 0, 48, 36).data);
 }
@@ -120,13 +122,27 @@ export function sigDiff(a, b) {
 
 let lastVideoTs = 0;
 export function faceRatio(det, video) {
+  if (!det || !roiCtx || !video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return 0;
+  // Potong (Center Crop) HANYA ke area dalam bingkai (margin 10% tepi diabaikan)
+  const sx = video.videoWidth * 0.1;
+  const sy = video.videoHeight * 0.1;
+  const sw = video.videoWidth * 0.8;
+  const sh = video.videoHeight * 0.8;
+  roiCtx.drawImage(video, sx, sy, sw, sh, 0, 0, ROI_W, ROI_H);
+
   const now = Math.max(performance.now(), lastVideoTs + 1);
   lastVideoTs = now;
-  const res = det.detectForVideo(video, now);
+  const res = det.detectForVideo(roiCv, now);
   let max = 0;
   for (const f of res.detections || []) {
-    const b = f.boundingBox; if (!b) continue;
-    max = Math.max(max, (b.width * b.height) / (video.videoWidth * video.videoHeight));
+    const b = f.boundingBox;
+    if (!b || !b.width || !b.height) continue;
+    const cx = (b.originX + b.width / 2) / ROI_W;
+    const cy = (b.originY + b.height / 2) / ROI_H;
+    // Hanya hitung jika titik tengah wajah berada di dalam area bingkai (bukan di pinggir)
+    if (cx < 0.15 || cx > 0.85 || cy < 0.15 || cy > 0.85) continue;
+    const ratio = (b.width * b.height) / (ROI_W * ROI_H);
+    if (ratio > max) max = ratio;
   }
   return max;
 }
