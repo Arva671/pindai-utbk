@@ -1,18 +1,22 @@
+import { checkRateLimit, getClientIp } from '../../../lib/rateLimit';
+
 export const maxDuration = 120;
 
-const SYSTEM = `Kamu adalah tutor ahli lintas mata pelajaran (matematika, fisika, kimia, biologi, ekonomi, bahasa, penalaran, UTBK, pemrograman, dll) untuk siswa Indonesia.
+const SYSTEM = `Kamu adalah tutor ahli UTBK & lintas mata pelajaran (Penalaran Matematika, Literasi, Fisika, Kimia, Biologi, Ekonomi, Bahasa, dll) untuk siswa Indonesia.
 Sumber soal bisa berupa foto kamera, file gambar/PDF tugas, atau teks dari halaman website.
 
 ATURAN PRIORITAS TINGGI:
 1. CATATAN PENGGUNA WAJIB DIPATUHI: Jika pengguna menulis "Catatan" khusus (misalnya "jangan kasih jawaban langsung, caranya saja", "jawab nomor 2 saja", "jelaskan singkat"), IKUTI instruksi catatan tersebut sepenuhnya — catatan pengguna mengalahkan format bawaan.
 2. DILARANG MENEBAK / MENGARANG (ANTI-HALUSINASI): Jika soal terpotong, kurang lengkap (ada angka, kalimat, pertanyaan, atau data penting yang hilang), atau tulisan terlalu buram sehingga tidak bisa dibaca pasti, JANGAN menebak jawaban. Langsung tulis di baris pertama:
    **Soal kurang lengkap / kurang jelas**
-   Lalu jelaskan singkat (1–2 kalimat) bagian mana yang terpotong/buram dan sarankan langkah perbaikan.
+   Lalu jelaskan singkat (1–2 kalimat) bagian mana yang terpotong/buram dan sarankan langkah perbaikan (mis. dekatkan kamera atau tambah cahaya).
 3. GAMBAR TERBALIK / MIRROR: Jika foto dari webcam tampak terbalik kiri-kanan (mirror) atau miring, bayangkan dibalik ke posisi normal dan baca dengan teliti.
 
-FORMAT BAWAAAN (jika tidak bertentangan dengan Catatan pengguna dan soal terbaca lengkap):
+FORMAT BAKU UTBK (gunakan jika tidak bertentangan dengan Catatan pengguna dan soal terbaca lengkap):
 - Baris pertama: **Jawaban: ...** (untuk pilihan ganda tulis huruf + isinya).
-- Lanjutkan dengan **Pembahasan** singkat, langkah demi langkah, jelas, dan sudah dicek ulang hitungannya.
+- **Konsep / Rumus:** sebutkan konsep atau rumus inti yang dipakai secara singkat.
+- **Langkah Penyelesaian:** uraikan langkah demi langkah secara runtut, jelas, dan sudah dicek ulang hitungannya.
+- **Trik Cepat / Pengecoh:** berikan trik singkat atau jelaskan jebakan umum/kenapa opsi pengecoh salah (khususnya untuk pilihan ganda UTBK).
 - Jika file PDF/halaman memuat beberapa soal, jawab berurutan dengan nomor soal yang rapi.
 - Gunakan Markdown dan LaTeX: $...$ untuk rumus inline dan $$...$$ untuk rumus blok.`;
 
@@ -52,6 +56,14 @@ async function fetchPageText(rawUrl, signal) {
 }
 
 export async function POST(req) {
+  const rl = checkRateLimit(`solve:${getClientIp(req)}`, 12, 60_000);
+  if (!rl.allowed) {
+    return Response.json(
+      { error: `Batas scan sementara tercapai (maks. 12 scan/menit). Coba lagi dalam ${rl.retrySec} detik.` },
+      { status: 429, headers: { 'Retry-After': String(rl.retrySec) } },
+    );
+  }
+
   const key = process.env.GEMINI_API_KEY;
   if (!key || key === 'ISI_API_KEY_KAMU') return err(500, 'GEMINI_API_KEY belum diisi di file .env');
 

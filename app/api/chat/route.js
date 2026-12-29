@@ -1,3 +1,5 @@
+import { checkRateLimit, getClientIp } from '../../../lib/rateLimit';
+
 export const maxDuration = 120;
 
 const SYSTEM = `Kamu adalah tutor AI interaktif Pindai yang ramah, cerdas, dan ringkas untuk siswa Indonesia.
@@ -13,6 +15,14 @@ const CHAINS = {
 const err = (status, error) => Response.json({ error }, { status });
 
 export async function POST(req) {
+  const rl = checkRateLimit(`chat:${getClientIp(req)}`, 25, 60_000);
+  if (!rl.allowed) {
+    return Response.json(
+      { error: `Terlalu banyak pesan dalam 1 menit. Tunggu ${rl.retrySec} detik lalu kirim lagi.` },
+      { status: 429, headers: { 'Retry-After': String(rl.retrySec) } },
+    );
+  }
+
   const key = process.env.GEMINI_API_KEY;
   if (!key || key === 'ISI_API_KEY_KAMU') return err(500, 'GEMINI_API_KEY belum diisi di file .env');
 

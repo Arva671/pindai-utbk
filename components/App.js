@@ -33,6 +33,17 @@ function normalizeMath(md) {
     .replace(/\\\((.+?)\\\)/g, (_, m) => `$${m}$`);
 }
 
+function friendlyError(raw) {
+  const m = String(raw || '');
+  if (/429|batas scan|terlalu banyak|quota|resource_exhausted/i.test(m)) {
+    return m.includes('detik') ? m : 'Batas scan sementara tercapai — tunggu beberapa detik lalu coba lagi.';
+  }
+  if (/503|unavailable|overloaded|sibuk/i.test(m)) return 'Server AI sedang sibuk — coba scan lagi sebentar ya.';
+  if (/failed to fetch|network|econnreset|timeout/i.test(m)) return 'Koneksi internet terganggu — periksa jaringanmu lalu coba lagi.';
+  if (/gambar tidak valid|format file/i.test(m)) return 'Format gambar/file belum didukung — gunakan JPG, PNG, WEBP, atau PDF.';
+  return m || 'Terjadi kendala saat memproses soal. Coba foto ulang lebih dekat & terang.';
+}
+
 export default function App() {
   const [theme, setTheme] = useState('saturn');
   const [camHidden, setCamHidden] = useState(false);
@@ -60,6 +71,7 @@ export default function App() {
   const [histTab, setHistTab] = useState('answer');
   const [drawer, setDrawer] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
   const [authEmail, setAuthEmail] = useState('');
@@ -283,9 +295,10 @@ export default function App() {
       } else if (e.name === 'AbortError') {
         if (abortRef.current === ctrl) { setStatus('idle'); setBadge('Dibatalkan'); }
       } else {
-        setError(e.message); setStatus('error'); setBadge('Gagal');
+        const nice = friendlyError(e.message);
+        setError(nice); setStatus('error'); setBadge('Gagal');
         const t = image ? await thumb(image).catch(() => '') : '';
-        pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: '', err: e.message, type: 'error', reason: 'Eror' });
+        pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: '', err: nice, type: 'error', reason: 'Eror' });
       }
     } finally {
       clearTimeout(idleTimer);
@@ -587,31 +600,52 @@ export default function App() {
           </div>
 
           <div className="actions">
-            <div className="mode-bar glass" role="tablist" aria-label="Pilih mode tampilan 3D">
-              {MODES.map(m => (
-                <button
-                  key={m.id}
-                  role="tab"
-                  aria-selected={theme === m.id}
-                  className={theme === m.id ? 'active' : ''}
-                  onClick={() => selectTheme(m.id)}
-                  title={m.title}
-                >
-                  <span className={`dot dot-${m.id}`} />{m.label}
-                </button>
-              ))}
+            <div className="menu-wrap">
+              <button
+                className={`icon ${menuOpen ? 'on-pill' : ''}`}
+                onClick={() => setMenuOpen(v => !v)}
+                title="Pengaturan Tema Kosmos & Info"
+                aria-label="Pengaturan Tema Kosmos & Info"
+                aria-expanded={menuOpen}
+              >
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </button>
+              {menuOpen && (
+                <>
+                  <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
+                  <div className="menu-pop glass" role="menu">
+                    <span className="m-label">Tema 3D Kosmos</span>
+                    <div className="m-modes">
+                      {MODES.map(m => (
+                        <button
+                          key={m.id}
+                          className={theme === m.id ? 'active' : ''}
+                          onClick={() => selectTheme(m.id)}
+                          title={m.title}
+                        >
+                          <span className={`dot dot-${m.id}`} />{m.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="m-div" />
+                    <button className="m-item" onClick={() => { setMenuOpen(false); setZenMode(true); }}>
+                      <span>✦ Lihat Kosmos</span><small>Layar penuh 3D</small>
+                    </button>
+                    <button className="m-item" onClick={() => { setMenuOpen(false); setAboutOpen(true); }}>
+                      <span>ⓘ Tentang &amp; Study Case</span><small>Info pembuat</small>
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
-            <button className="ghost sm" onClick={() => setZenMode(true)} title="Sembunyikan kamera & jawaban untuk melihat kosmos 3D layar penuh">
-              ✦ Lihat Kosmos
-            </button>
-            <button className="ghost sm" onClick={() => setAboutOpen(true)} title="Tentang PindaiUTBK & cara pakai">
-              Tentang
-            </button>
-            <button className={`ghost ${drawer ? 'on-pill' : ''}`} onClick={() => setDrawer(v => !v)}>Riwayat <span>{hist.length}</span></button>
+            <button className={`ghost sm ${drawer ? 'on-pill' : ''}`} onClick={() => setDrawer(v => !v)}>Riwayat <span>{hist.length}</span></button>
             {isSupabaseConfigured && (
               user ? (
                 <button className="ghost sm user-pill" onClick={() => setAuthOpen(true)} title={`Masuk sebagai ${user.email}`}>
-                  <span className="u-dot" />{(user.user_metadata?.full_name || user.email || 'Akun').split('@')[0].slice(0, 12)}
+                  <span className="u-dot" />{(user.user_metadata?.full_name || user.email || 'Akun').split('@')[0].slice(0, 10)}
                 </button>
               ) : (
                 <button className="auth-cta" onClick={() => { setAuthMsg(''); setAuthMode('login'); setAuthOpen(true); }} title="Opsional: masuk atau daftar akun untuk sinkron riwayat antar perangkat">
@@ -704,6 +738,7 @@ export default function App() {
                       </div>
                     )}
                     <div className="frame"><i /><i /><i /><i /></div>
+                    {live && !frozenImg && !isBusy && <div className="crop-guide"><span>Posisikan teks soal di dalam bingkai ini</span></div>}
                     <div className="scanline" />
                     {!live && (
                       <div className="empty">
@@ -821,6 +856,11 @@ export default function App() {
                     ))}
                   </ol>
                   <div className="bar"><i style={{ width: pct + '%' }} /></div>
+                  <div className="skel-wrap" aria-hidden="true">
+                    <div className="skel" style={{ width: '58%', height: 18 }} />
+                    <div className="skel" style={{ width: '92%' }} />
+                    <div className="skel" style={{ width: '78%' }} />
+                  </div>
                 </div>
               )}
               {status === 'error' && !chatMsgs.length && <p className="err"><b>Gagal:</b> {error}</p>}
@@ -885,12 +925,15 @@ export default function App() {
               <b>PindaiUTBK</b> adalah asisten belajar AI untuk menjawab dan membahas soal UTBK, matematika, fisika, kimia, biologi, penalaran, hingga tugas sekolah secara cepat dan akurat dengan rumus LaTeX.
             </p>
             <ul className="about-list">
-              <li><b>Kamera &amp; Auto-scan Pintar:</b> Arahkan soal ke kamera—deteksi wajah ML memastikan wajahmu tidak ikut terscan, dan foto otomatis diambil saat tulisan soal tajam.</li>
-              <li><b>Upload PDF / Foto &amp; Baca URL:</b> Unggah lembar soal PDF/gambar atau tempel tautan soal website langsung di panel kiri.</li>
-              <li><b>Catatan Khusus &amp; Chatbot:</b> Tulis instruksi khusus (mis. <em>&ldquo;caranya saja tanpa jawaban&rdquo;</em>) atau lanjut diskusi langsung di kotak chat panel Jawaban.</li>
-              <li><b>3 Mode Kosmos 3D:</b> Pilih tema <b>Saturnus</b> (malam), <b>Matahari</b> (terang), atau <b>Tata Surya</b> (cahaya alami), dan klik <b>✦ Lihat Kosmos</b> untuk tampilan layar penuh.</li>
-              <li><b>Privasi 100% Terjaga:</b> Tanpa login, semua foto soal &amp; riwayat hanya tersimpan lokal di perangkatmu. Jika memilih login, riwayat disinkronkan dengan Row Level Security ketat sehingga hanya akunmu yang bisa melihatnya.</li>
+              <li><b>Kamera &amp; Auto-jepret Pintar:</b> MediaPipe BlazeFace + deteksi warna kulit mencegah wajah terscan, lalu otomatis menjepret saat tulisan soal tajam.</li>
+              <li><b>Format Pembahasan UTBK:</b> Jawaban akhir, konsep/rumus inti, langkah penyelesaian LaTeX, hingga trik cepat &amp; analisis pengecoh.</li>
+              <li><b>Upload PDF / Foto, Baca URL &amp; Chatbot:</b> Semua tersedia di satu halaman tanpa pindah tab.</li>
+              <li><b>Privasi 100% Terjaga:</b> Tanpa login, riwayat hanya tersimpan lokal. Dengan login, riwayat tersinkron aman dilindungi Supabase RLS ketat.</li>
             </ul>
+            <div className="study-case">
+              <span className="m-label">Arsitektur &amp; Study Case</span>
+              <p>Client Image Compression &amp; MediaPipe ML → Rate-Limited Next.js API Route → Vision AI SSE Streaming → Markdown/KaTeX Renderer &amp; Supabase Auth/RLS.</p>
+            </div>
             {totalSolved !== null && (
               <div className="about-credit">
                 <span>Statistik Anonim</span>
@@ -898,10 +941,10 @@ export default function App() {
               </div>
             )}
             <div className="about-credit">
-              <span>Pembuat &amp; Pengembang</span>
-              <a className="gh-link" href="https://github.com/Arva671" target="_blank" rel="noreferrer">
+              <span>Pembuat &amp; Repo</span>
+              <a className="gh-link" href="https://github.com/Arva671/pindai-utbk" target="_blank" rel="noreferrer">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.8 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.06.79 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
-                <b>Arva · GitHub @arva671</b>
+                <b>Arva · github.com/Arva671/pindai-utbk</b>
               </a>
             </div>
           </div>
