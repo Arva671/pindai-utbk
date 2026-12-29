@@ -9,7 +9,7 @@ import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } fro
 import CropModal from './CropModal';
 import {
   clearUserScansByStatus, consumeOAuthHash, fetchUserScans, getTotalSolved, incrementSolved,
-  isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase, updateUserNickname,
+  isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase, updateUserNickname, updateUserScanMessages,
 } from '../lib/supabase';
 
 const Scene = dynamic(() => import('./Scene'), { ssr: false });
@@ -44,6 +44,8 @@ const ETA_DEFAULT = { cepat: 4.5, teliti: 11 };
 const readEta = m => { try { const a = JSON.parse(localStorage['eta_' + m] || '[]'); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : ETA_DEFAULT[m]; } catch { return ETA_DEFAULT[m]; } };
 const pushEta = (m, s) => { try { const a = JSON.parse(localStorage['eta_' + m] || '[]'); a.push(s); localStorage['eta_' + m] = JSON.stringify(a.slice(-5)); } catch {} };
 const readHist = () => { try { return JSON.parse(localStorage.hist || '[]'); } catch { return []; } };
+const makeId = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `h_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+const histKey = x => x.id || x.t;
 const isIncompleteAns = s => /soal kurang lengkap|kurang jelas/i.test(String(s || '').slice(0, 160));
 const histType = x => x.type || (x.err || isIncompleteAns(x.ans) ? 'error' : 'answer');
 
@@ -172,6 +174,9 @@ export default function App() {
 
   const [hist, setHist] = useState([]);
   const [histTab, setHistTab] = useState('answer');
+  const [histQuery, setHistQuery] = useState('');
+  const [favOnly, setFavOnly] = useState(false);
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -193,7 +198,9 @@ export default function App() {
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
 
-  const video = useRef(), canvas = useRef(), stream = useRef(), card = useRef(), ansBody = useRef(), chatInputRef = useRef(), fileInputRef = useRef();
+  const video = useRef(), canvas = useRef(), stream = useRef(), card = useRef(), ansBody = useRef(), bottomRef = useRef(), chatInputRef = useRef(), fileInputRef = useRef();
+  const nearBottomRef = useRef(true);
+  const activeHistIdRef = useRef(null); activeHistIdRef.current = activeHistId;
   const facing = useRef('user'), busyRef = useRef(false), ignoreUntil = useRef(0);
   const abortRef = useRef(null), tStart = useRef(0), alertTimer = useRef();
   const noteRef = useRef(''); noteRef.current = note;
@@ -359,19 +366,49 @@ export default function App() {
     i.src = url;
   });
 
+  const onAnsScroll = () => {
+    const el = ansBody.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottomRef.current = dist < 100;
+    setShowScrollDown(dist > 150);
+  };
+
+  const scrollToBottom = (smooth = true) => {
+    bottomRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
+  };
+
+  const updateHistoryMessages = useCallback((id, msgs) => {
+    if (!id) return;
+    const clean = (msgs || []).map(m => ({ role: m.role, text: m.text }));
+    setHist(prev => {
+      const next = prev.map(x => (histKey(x) === id ? { ...x, messages: clean } : x));
+      if (!userRef.current) {
+        try { localStorage.hist = JSON.stringify(next.slice(0, 40)); } catch {}
+      }
+      return next;
+    });
+    if (userRef.current) {
+      updateUserScanMessages(userRef.current.id, id, clean);
+    }
+  }, []);
   const pushHist = useCallback((item) => {
+    const entry = { id: item.id || makeId(), messages: item.messages || [], ...item };
     const u = userRef.current;
     if (u) {
-      setHist(prev => [item, ...prev].slice(0, 40));
-      saveUserScan(u.id, item);
+      setHist(prev => [entry, ...prev].slice(0, 40));
+      saveUserScan(u.id, entry);
     } else {
-      const h = [item, ...readHist()];
+      const h = [entry, ...readHist()];
       try { localStorage.hist = JSON.stringify(h.slice(0, 40)); } catch { localStorage.hist = JSON.stringify(h.slice(0, 12)); }
       setHist(readHist());
     }
-    if (item.type === 'answer' && isSupabaseConfigured) {
+    if (entry.type === 'answer' && isSupabaseConfigured) {
       incrementSolved().then(n => { if (n !== null) setTotalSolved(n); });
     }
+    return entry.id;
   }, []);
 
   /* ---- solve (kamera, foto, PDF, URL, atau teks soal) ---- */
@@ -426,6 +463,9 @@ export default function App() {
         }
         acc += dec.decode(value, { stream: true });
         setAnswer(acc);
+        if (nearBottomRef.current && ansBody.current) {
+          ansBody.current.scrollTop = ansBody.current.scrollHeight;
+        }
         armIdle();
       }
       clearTimeout(idleTimer);
@@ -437,11 +477,11 @@ export default function App() {
       const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
       const inc = isIncompleteAns(acc);
       const smartTitle = !GENERIC_TITLES.test(title) && title ? title : makeSmartTitle(acc, title || 'Soal');
-      const ts = Date.now();
-      setActiveHistId(ts);
+      const ts = Date.now(), hid = makeId();
+      setActiveHistId(hid);
       pushHist({
-        t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc,
-        type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '',
+        id: hid, t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc,
+        messages: [], type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '',
       });
     } catch (e) {
       clearTimeout(idleTimer);
@@ -452,9 +492,9 @@ export default function App() {
         const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
         const inc = isIncompleteAns(acc);
         const smartTitle = !GENERIC_TITLES.test(title) && title ? title : makeSmartTitle(acc, title || 'Soal');
-        const ts = Date.now();
-        setActiveHistId(ts);
-        pushHist({ t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc, type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
+        const ts = Date.now(), hid = makeId();
+        setActiveHistId(hid);
+        pushHist({ id: hid, t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc, messages: [], type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
       } else if (e.name === 'AbortError') {
         if (abortRef.current === ctrl) { setStatus('idle'); setBadge('Dibatalkan'); }
       } else {
@@ -562,16 +602,34 @@ export default function App() {
     solveSource({ text: t, sourceType: 'text', title: 'Koreksi Soal', force: true });
   };
 
-  /* ---- chatbot di container Jawaban ---- */
+  /* ---- chatbot di container Jawaban (simpan thread ke Riwayat + Smart Auto-Scroll) ---- */
   const sendChat = async e => {
     e.preventDefault();
     const q = chatInput.trim();
     if (!q || chatBusy || status === 'scanning' || status === 'streaming') return;
     setChatInput('');
     const nextMsgs = [...chatMsgs, { role: 'user', text: q }];
-    setChatMsgs([...nextMsgs, { role: 'assistant', text: '' }]);
+    const withPlaceholder = [...nextMsgs, { role: 'assistant', text: '' }];
+    setChatMsgs(withPlaceholder);
     setChatBusy(true);
     setStatus('streaming');
+
+    // Jika user langsung chat tanpa scan soal dulu, buatkan entri riwayat baru agar diskusi ikut tersimpan
+    let threadId = activeHistIdRef.current;
+    if (!threadId) {
+      threadId = pushHist({
+        t: Date.now(),
+        sourceType: 'camera',
+        title: q.length > 42 ? q.slice(0, 41).trim() + '…' : q,
+        ans: '',
+        messages: nextMsgs,
+        type: 'answer',
+      });
+      setActiveHistId(threadId);
+    } else {
+      updateHistoryMessages(threadId, nextMsgs);
+    }
+    setTimeout(() => scrollToBottom(true), 40);
 
     try {
       const r = await fetch('/api/chat', {
@@ -594,11 +652,18 @@ export default function App() {
         if (done) break;
         acc += dec.decode(value, { stream: true });
         setChatMsgs([...nextMsgs, { role: 'assistant', text: acc }]);
-        if (ansBody.current) ansBody.current.scrollTop = ansBody.current.scrollHeight;
+        if (nearBottomRef.current && ansBody.current) {
+          ansBody.current.scrollTop = ansBody.current.scrollHeight;
+        }
       }
+      const finalMsgs = [...nextMsgs, { role: 'assistant', text: acc }];
+      setChatMsgs(finalMsgs);
+      updateHistoryMessages(threadId, finalMsgs);
       setStatus('done');
     } catch (err) {
-      setChatMsgs([...nextMsgs, { role: 'assistant', text: `**Gagal:** ${friendlyError(err.message)}` }]);
+      const errMsgs = [...nextMsgs, { role: 'assistant', text: `**Gagal:** ${friendlyError(err.message)}` }];
+      setChatMsgs(errMsgs);
+      updateHistoryMessages(threadId, errMsgs);
       setStatus('error');
     } finally {
       setChatBusy(false);
@@ -699,11 +764,12 @@ export default function App() {
   };
 
   const openHistItem = (x, switchToDoc = false) => {
-    setChatMsgs([]);
+    setChatMsgs(Array.isArray(x.messages) ? x.messages : []);
     setEditingSoal(false);
-    setActiveHistId(x.t);
+    setActiveHistId(histKey(x));
+    setShowScrollDown(false);
     if (x.err && !x.ans) { setAnswer(''); setError(x.err); setStatus('error'); }
-    else { setError(''); setAnswer(x.ans); setStatus('done'); }
+    else { setError(''); setAnswer(x.ans || ''); setStatus('done'); }
     const label = displayTitle(x);
     if (x.img) setActiveDoc({ kind: 'image', title: label, preview: x.img });
     else if (x.url) setActiveDoc({ kind: 'url', title: label, url: x.url });
@@ -769,7 +835,14 @@ export default function App() {
   const isIncomplete = isIncompleteAns(parsed.body || answer);
   const ansHist = hist.filter(x => histType(x) === 'answer');
   const errHist = hist.filter(x => histType(x) === 'error');
-  const shownHist = histTab === 'answer' ? ansHist : errHist;
+  const baseShown = histTab === 'answer' ? ansHist : errHist;
+  const qNorm = histQuery.trim().toLowerCase();
+  const shownHist = baseShown.filter(x => {
+    if (favOnly && !favs.has(histKey(x))) return false;
+    if (!qNorm) return true;
+    const hay = `${displayTitle(x)} ${x.ans || ''} ${x.err || ''}`.toLowerCase();
+    return hay.includes(qNorm);
+  });
   const hasSavedOrDoc = Boolean(activeDoc || ansHist.length > 0);
 
   const clearCurrentTab = () => {
@@ -1105,12 +1178,15 @@ export default function App() {
                 <div className="saved-strip glass">
                   <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill">{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span></div>
                   <div className="s-list">
-                    {ansHist.slice(0, 8).map(x => (
-                      <button key={x.t} className={`s-chip ${activeHistId === x.t ? 'active-chip' : ''}`} onClick={() => openHistItem(x, true)}>
-                        {x.img ? <img src={x.img} alt="" /> : <span className="s-badge">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'TXT'}</span>}
-                        <span className="s-title">{favs.has(x.t) ? '★ ' : ''}{displayTitle(x)}</span>
-                      </button>
-                    ))}
+                    {ansHist.slice(0, 8).map(x => {
+                      const k = histKey(x);
+                      return (
+                        <button key={k} className={`s-chip ${activeHistId === k ? 'active-chip' : ''}`} onClick={() => openHistItem(x, true)}>
+                          {x.img ? <img src={x.img} alt="" /> : <span className="s-badge">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'TXT'}</span>}
+                          <span className="s-title">{favs.has(k) ? '★ ' : ''}{displayTitle(x)}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1129,7 +1205,7 @@ export default function App() {
               {answer && !isBusy && <button className="ghost sm" onClick={copy}>{copied ? 'Tersalin' : 'Salin'}</button>}
             </div>
 
-            <div className="a-body" ref={ansBody}>
+            <div className="a-body" ref={ansBody} onScroll={onAnsScroll}>
               {showBigOrb && (
                 <div className="thinking">
                   <div className="big-orb"><MiniOrb status={status} mode={theme} /></div>
@@ -1235,7 +1311,20 @@ export default function App() {
                   ))}
                 </div>
               )}
+              <div ref={bottomRef} />
             </div>
+
+            {showScrollDown && (
+              <button
+                type="button"
+                className={`scroll-down-btn ${isBusy ? 'pulsing' : ''}`}
+                onClick={() => scrollToBottom(true)}
+                title="Gulir ke bawah"
+                aria-label="Gulir ke pesan terbaru"
+              >
+                ↓
+              </button>
+            )}
 
             <form className="chat-bar" onSubmit={sendChat}>
               <input
@@ -1369,20 +1458,35 @@ export default function App() {
               Eror <span>{errHist.length}</span>
             </button>
           </div>
-          {!shownHist.length && <p className="hint">{histTab === 'answer' ? 'Belum ada riwayat jawaban.' : 'Belum ada riwayat eror.'}</p>}
+          <div className="h-search">
+            <input
+              value={histQuery}
+              onChange={e => setHistQuery(e.target.value)}
+              placeholder="Cari soal di riwayat…"
+            />
+            {histTab === 'answer' && (
+              <button type="button" className={`ghost sm ${favOnly ? 'on-pill' : ''}`} onClick={() => setFavOnly(v => !v)} title="Filter hanya favorit">
+                ★
+              </button>
+            )}
+          </div>
+          {!shownHist.length && <p className="hint">{histQuery || favOnly ? 'Tidak ada soal yang cocok.' : histTab === 'answer' ? 'Belum ada riwayat jawaban.' : 'Belum ada riwayat eror.'}</p>}
           {shownHist.map(x => {
+            const k = histKey(x);
             const isErr = histType(x) === 'error';
             const preview = x.err ? x.err : (x.ans || '').replace(/\[\/?SOAL_TERBACA\]|[*#$]/gi, '').slice(0, 140);
+            const chatCount = Array.isArray(x.messages) ? x.messages.length : 0;
             return (
-              <div key={x.t} className={`h-item ${isErr ? 'is-err' : ''}`} onClick={() => openHistItem(x)}>
+              <div key={k} className={`h-item ${isErr ? 'is-err' : ''}`} onClick={() => openHistItem(x)}>
                 {x.img ? <img src={x.img} alt="" /> : <div className="h-thumb-tag">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'TXT'}</div>}
                 <div>
                   <div className="h-meta">
                     <small>{new Date(x.t).toLocaleString('id-ID')}</small>
-                    {favs.has(x.t) && <span className="h-fav">★ Favorit</span>}
+                    {favs.has(k) && <span className="h-fav">★ Favorit</span>}
+                    {chatCount > 0 && <span className="h-chat">💬 {chatCount}</span>}
                     {isErr && <span className="h-tag">{x.reason || (x.err ? 'Eror' : 'Kurang lengkap')}</span>}
                   </div>
-                  <p><b>{displayTitle(x)}</b> — {preview}</p>
+                  <p><b>{displayTitle(x)}</b>{preview ? ` — ${preview}` : ''}</p>
                 </div>
               </div>
             );

@@ -48,6 +48,8 @@ create table if not exists public.user_scans (
   error_msg text default '',
   status text not null check (status in ('answer', 'error')),
   reason text default '',
+  messages jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
 create index if not exists user_scans_uid_created_idx on public.user_scans (user_id, created_at desc);
@@ -64,9 +66,15 @@ create policy "user_scans_insert_own" on public.user_scans
   for insert to authenticated
   with check ((select auth.uid()) = user_id);
 
+drop policy if exists "user_scans_update_own" on public.user_scans;
+create policy "user_scans_update_own" on public.user_scans
+  for update to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
 drop policy if exists "user_scans_delete_own" on public.user_scans;
 create policy "user_scans_delete_own" on public.user_scans
   for delete to authenticated
   using ((select auth.uid()) = user_id);
 
-grant select, insert, delete on public.user_scans to authenticated;
+grant select, insert, update, delete on public.user_scans to authenticated;
