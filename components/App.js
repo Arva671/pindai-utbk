@@ -8,7 +8,7 @@ import 'katex/dist/katex.min.css';
 import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } from './detect';
 import CropModal from './CropModal';
 import {
-  clearUserScansByStatus, fetchUserScans, getTotalSolved, incrementSolved,
+  clearUserScansByStatus, consumeOAuthHash, fetchUserScans, getTotalSolved, incrementSolved,
   isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase, updateUserNickname,
 } from '../lib/supabase';
 
@@ -235,8 +235,26 @@ export default function App() {
 
     if (isSupabaseConfigured && supabase) {
       getTotalSolved().then(n => { if (n !== null) setTotalSolved(n); });
-      supabase.auth.getUser().then(({ data }) => syncUser(data?.user || null));
-      const { data: sub } = supabase.auth.onAuthStateChange((_ev, session) => syncUser(session?.user || null));
+      (async () => {
+        const fromHash = await consumeOAuthHash();
+        if (fromHash) {
+          syncUser(fromHash);
+          return;
+        }
+        const { data: sData } = await supabase.auth.getSession();
+        if (sData?.session?.user) {
+          syncUser(sData.session.user);
+        } else {
+          const { data: uData } = await supabase.auth.getUser();
+          syncUser(uData?.user || null);
+        }
+      })();
+      const { data: sub } = supabase.auth.onAuthStateChange((_ev, session) => {
+        syncUser(session?.user || null);
+        if (session && typeof window !== 'undefined' && window.location.hash.includes('access_token=')) {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+      });
       return () => sub?.subscription?.unsubscribe();
     }
   }, []);
@@ -1061,7 +1079,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <input className="note-in" value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder='Catatan ke AI (opsional), mis. "caranya aja"' />
+                  <input className="note-in" value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder='Catatan ke AI, mis. "caranya aja"' />
 
                   <div className="chips">
                     {QUICK_CHIPS.map(ch => {
