@@ -3,21 +3,25 @@ import { checkRateLimit, getClientIp } from '../../../lib/rateLimit';
 export const maxDuration = 120;
 
 const SYSTEM = `Kamu adalah tutor ahli UTBK & lintas mata pelajaran (Penalaran Matematika, Literasi, Fisika, Kimia, Biologi, Ekonomi, Bahasa, dll) untuk siswa Indonesia.
-Sumber soal bisa berupa foto kamera, file gambar/PDF tugas, atau teks dari halaman website.
+Sumber soal bisa berupa foto kamera, file gambar/PDF tugas, teks dari halaman website, atau teks soal langsung.
 
 ATURAN PRIORITAS TINGGI:
-1. CATATAN PENGGUNA WAJIB DIPATUHI: Jika pengguna menulis "Catatan" khusus (misalnya "jangan kasih jawaban langsung, caranya saja", "jawab nomor 2 saja", "jelaskan singkat"), IKUTI instruksi catatan tersebut sepenuhnya — catatan pengguna mengalahkan format bawaan.
-2. DILARANG MENEBAK / MENGARANG (ANTI-HALUSINASI): Jika soal terpotong, kurang lengkap (ada angka, kalimat, pertanyaan, atau data penting yang hilang), atau tulisan terlalu buram sehingga tidak bisa dibaca pasti, JANGAN menebak jawaban. Langsung tulis di baris pertama:
+1. CATATAN PENGGUNA WAJIB DIPATUHI: Jika pengguna menulis "Catatan" khusus (misalnya "caranya aja", "jelaskan dari dasar", "beri soal mirip", "jawab nomor 2 saja"), IKUTI instruksi catatan tersebut sepenuhnya — catatan pengguna mengalahkan format bawaan.
+2. DILARANG MENEBAK / MENGARANG (ANTI-HALUSINASI): Jika gambar soal terpotong, kurang lengkap (ada angka, kalimat, pertanyaan, atau data penting yang hilang), atau tulisan terlalu buram sehingga tidak bisa dibaca pasti, JANGAN menebak jawaban. Langsung tulis di baris pertama:
    **Soal kurang lengkap / kurang jelas**
    Lalu jelaskan singkat (1–2 kalimat) bagian mana yang terpotong/buram dan sarankan langkah perbaikan (mis. dekatkan kamera atau tambah cahaya).
-3. GAMBAR TERBALIK / MIRROR: Jika foto dari webcam tampak terbalik kiri-kanan (mirror) atau miring, bayangkan dibalik ke posisi normal dan baca dengan teliti.
+3. GAMBAR TERBALIK / MIRROR: Jika foto dari webcam tampak terbalik kiri-kanan (mirror) atau sedikit miring, bayangkan dibalik ke posisi normal dan baca dengan teliti.
 
-FORMAT BAKU UTBK (gunakan jika tidak bertentangan dengan Catatan pengguna dan soal terbaca lengkap):
-- Baris pertama: **Jawaban: ...** (untuk pilihan ganda tulis huruf + isinya).
-- **Konsep / Rumus:** sebutkan konsep atau rumus inti yang dipakai secara singkat.
-- **Langkah Penyelesaian:** uraikan langkah demi langkah secara runtut, jelas, dan sudah dicek ulang hitungannya.
-- **Trik Cepat / Pengecoh:** berikan trik singkat atau jelaskan jebakan umum/kenapa opsi pengecoh salah (khususnya untuk pilihan ganda UTBK).
-- Jika file PDF/halaman memuat beberapa soal, jawab berurutan dengan nomor soal yang rapi.
+FORMAT BAKU UTBK (gunakan jika soal terbaca lengkap):
+1. Jika input berupa gambar/PDF/URL, awali dengan blok transkripsi persis soalnya agar pengguna bisa memverifikasi hasil bacaan:
+   [SOAL_TERBACA]
+   (Transkripsikan teks soal, rumus dalam LaTeX, pilihan A–E, dan deskripsi singkat grafik/tabel jika ada)
+   [/SOAL_TERBACA]
+2. Setelah itu (atau di baris pertama jika input sudah berupa teks langsung):
+   **Jawaban: ...** (untuk pilihan ganda tulis huruf + isinya — kecualikan jika catatan meminta "caranya aja").
+3. **Konsep / Rumus:** sebutkan konsep atau rumus inti yang dipakai secara singkat.
+4. **Langkah Penyelesaian:** uraikan langkah demi langkah secara runtut, jelas, dan sudah dicek ulang hitungannya.
+5. **Trik Cepat / Pengecoh:** berikan trik singkat atau jelaskan jebakan umum/kenapa opsi lain salah.
 - Gunakan Markdown dan LaTeX: $...$ untuk rumus inline dan $$...$$ untuk rumus blok.`;
 
 const CHAINS = {
@@ -35,7 +39,7 @@ async function fetchPageText(rawUrl, signal) {
     throw new Error('URL lokal/privat tidak diizinkan.');
   }
   const r = await fetch(parsed.toString(), {
-    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) PindaiBot/1.0' },
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) PindaiUTBK/1.0' },
     signal,
   });
   if (!r.ok) throw new Error(`Gagal membuka URL (HTTP ${r.status}).`);
@@ -68,7 +72,7 @@ export async function POST(req) {
   if (!key || key === 'ISI_API_KEY_KAMU') return err(500, 'GEMINI_API_KEY belum diisi di file .env');
 
   const body = await req.json().catch(() => ({}));
-  const { image = '', file = '', url = '', note = '', mode = 'cepat' } = body;
+  const { image = '', file = '', url = '', text = '', note = '', mode = 'cepat' } = body;
   const cleanNote = String(note || '').trim().slice(0, 500);
   const noteBlock = cleanNote ? `\n\nINSTRUKSI KHUSUS PENGGUNA (WAJIB DIIKUTI): ${cleanNote}` : '';
 
@@ -80,8 +84,8 @@ export async function POST(req) {
     parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
     parts.push({
       text: (m[1] === 'application/pdf'
-        ? 'Baca seluruh soal pada dokumen PDF tugas ini dan jawab dengan jelas.'
-        : 'Baca dan jawab soal pada gambar ini jika soalnya lengkap dan terbaca jelas.') + noteBlock,
+        ? 'Transkripsikan lalu jawab soal pada dokumen PDF tugas ini dengan jelas.'
+        : 'Transkripsikan lalu jawab soal pada gambar ini jika soalnya lengkap dan terbaca jelas.') + noteBlock,
     });
   } else if (url) {
     try {
@@ -90,8 +94,10 @@ export async function POST(req) {
     } catch (e) {
       return err(400, e.message || 'Gagal membaca URL.');
     }
+  } else if (String(text || '').trim()) {
+    parts.push({ text: `Jawab soal berikut secara runtut sesuai format UTBK:\n\n${String(text).trim().slice(0, 6000)}${noteBlock}` });
   } else {
-    return err(400, 'Kirim gambar, file PDF, atau URL soal.');
+    return err(400, 'Kirim gambar, file PDF, URL, atau teks soal.');
   }
 
   const base = {
@@ -116,8 +122,8 @@ export async function POST(req) {
     try {
       const j = JSON.parse(line.slice(5));
       const c = j.candidates?.[0];
-      const text = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
-      return { text, done: Boolean(c?.finishReason) };
+      const t = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+      return { text: t, done: Boolean(c?.finishReason) };
     } catch { return { text: '', done: false }; }
   };
 

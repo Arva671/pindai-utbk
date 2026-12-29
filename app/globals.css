@@ -614,3 +614,121 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
   .actions>.ghost{padding:5px 9px;font-size:11.5px}
   .actions>.auth-cta{padding:6px 10px;font-size:11.5px}
 }
+
+/* === 1-ROW NAV SEGMENT, GLASS CONTROL CARD, QUICK CHIPS, CROP MODAL, VERIFIKASI & HIGHLIGHT JAWABAN === */
+.nav-seg{display:flex;width:100%;padding:4px;border-radius:16px;gap:4px}
+.nav-seg button{
+  flex:1;background:none;border:0;border-radius:12px;padding:7px 8px;
+  font:500 13px var(--sans),sans-serif;color:var(--muted);
+  display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;transition:.18s;
+}
+.nav-seg button span{font:11px var(--mono),monospace;opacity:.85}
+.nav-seg button:hover{color:var(--ink)}
+.nav-seg button.active{background:var(--accent);color:var(--accent-ink);font-weight:600}
+
+.ctrl-card{
+  padding:14px 16px;border-radius:18px;display:flex;flex-direction:column;gap:12px;
+  background:rgba(10,12,18,.74);border:1px solid var(--line);
+}
+[data-theme=sun] .ctrl-card{background:rgba(255,248,238,.86)}
+.ctrl-row-compact{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.note-in{
+  width:100%;background:rgba(0,0,0,.22);border:1px solid var(--line);border-radius:12px;
+  padding:10px 13px;outline:0;font-size:14px;color:var(--ink);
+}
+[data-theme=sun] .note-in{background:rgba(0,0,0,.04)}
+.note-in:focus{border-color:var(--accent)}
+
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{
+  background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:999px;
+  padding:5px 11px;font:500 12px var(--sans),sans-serif;color:var(--muted);transition:.15s;
+}
+[data-theme=sun] .chip{background:rgba(0,0,0,.04)}
+.chip:hover{border-color:var(--ink);color:var(--ink)}
+.chip.active{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+
+/* Bar mini saat kamera dilipat (auto-collapse) */
+.cam-reopen{gap:12px;justify-content:space-between;padding:8px 10px 8px 10px}
+.reopen-left{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
+.reopen-thumb{width:44px;height:34px;object-fit:cover;border-radius:8px;border:1px solid var(--line);flex:none}
+.reopen-ic{width:36px;height:36px;border-radius:9px;background:var(--code);display:grid;place-items:center;flex:none}
+.reopen-meta{display:flex;flex-direction:column;min-width:0;text-align:left}
+.reopen-meta b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reopen-meta small{font-size:11px;color:var(--muted)}
+
+/* Contoh soal UTBK di empty state */
+.sample-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px;max-width:440px;margin-inline:auto}
+.sample-btn{
+  display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;
+  padding:12px 14px;border-radius:14px;border:1px solid var(--line);
+  background:rgba(255,255,255,.04);transition:.18s;
+}
+[data-theme=sun] .sample-btn{background:rgba(0,0,0,.03)}
+.sample-btn span{font:11px var(--mono),monospace;color:var(--accent)}
+.sample-btn b{font:600 13.5px var(--sans),sans-serif;color:var(--ink)}
+.sample-btn:hover{border-color:var(--accent);transform:translateY(-1px)}
+
+/* Kotak Verifikasi "Soal yang Terbaca" */
+.transcribed-box{
+  margin-bottom:14px;padding:12px 14px;border-radius:14px;
+  border:1px solid var(--line);background:rgba(0,0,0,.18);
+}
+[data-theme=sun] .transcribed-box{background:rgba(0,0,0,.035)}
+.t-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.t-body{font-size:13.5px;color:var(--muted)}
+.t-body p{margin:0 0 6px}
+.t-edit{display:flex;flex-direction:column;gap:8px}
+.t-edit textarea{
+  width:100%;border-radius:10px;border:1px solid var(--line);background:var(--bg);
+  color:var(--ink);padding:9px 11px;font:13.5px/1.5 var(--sans),sans-serif;outline:0;resize:vertical;
+}
+.t-edit textarea:focus{border-color:var(--accent)}
+
+/* Highlight Khusus "Jawaban Akhir" */
+.final-ans-box{
+  margin-bottom:18px;padding:14px 18px;border-radius:16px;
+  border:1.5px solid var(--accent);
+  background:color-mix(in srgb,var(--accent),transparent 88%);
+  box-shadow:0 12px 28px -18px var(--accent);
+}
+.final-ans-val{font:600 clamp(20px,2vw,26px)/1.35 var(--serif),serif;color:var(--ink);margin-top:4px}
+.final-ans-val p{margin:0}
+.ans-steps>:first-child{font:inherit;margin-bottom:12px;padding-bottom:0;border:0}
+.ans-actions{
+  display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:14px;
+  border-top:1px dashed var(--line);
+}
+
+.doc-text-view{padding:20px;overflow:auto;width:100%;height:100%;font-size:14px;color:var(--ink)}
+
+/* Modal Crop & Rotate 90° */
+.crop-modal{
+  width:min(620px,100%);max-height:92vh;border-radius:24px;padding:18px 20px;
+  display:flex;flex-direction:column;gap:14px;
+}
+.crop-stage{
+  position:relative;flex:1;min-height:220px;max-height:58vh;display:grid;place-items:center;
+  background:#07080c;border-radius:16px;overflow:hidden;border:1px solid var(--line);padding:10px;
+}
+.crop-img-wrap{position:relative;display:inline-block;max-width:100%;max-height:100%;user-select:none;touch-action:none}
+.crop-img-wrap img{display:block;max-width:100%;max-height:54vh;object-fit:contain;pointer-events:none}
+.crop-box{
+  position:absolute;border:2px solid var(--accent);
+  box-shadow:0 0 0 9999px rgba(0,0,0,.58);cursor:move;touch-action:none;
+}
+.ch{
+  position:absolute;width:20px;height:20px;border-radius:50%;
+  background:var(--accent);border:2px solid #000;box-shadow:0 2px 8px rgba(0,0,0,.6);
+}
+.ch.nw{top:-10px;left:-10px;cursor:nwse-resize}
+.ch.ne{top:-10px;right:-10px;cursor:nesw-resize}
+.ch.sw{bottom:-10px;left:-10px;cursor:nesw-resize}
+.ch.se{bottom:-10px;right:-10px;cursor:nwse-resize}
+.crop-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+
+@media(max-width:600px){
+  .sample-grid{grid-template-columns:1fr}
+  .note-in,.t-edit textarea{font-size:16px}
+  .nav-seg button{font-size:12px;padding:7px 4px}
+}

@@ -6,6 +6,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } from './detect';
+import CropModal from './CropModal';
 import {
   clearUserScansByStatus, fetchUserScans, getTotalSolved, incrementSolved,
   isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase,
@@ -20,17 +21,58 @@ const MODES = [
   { id: 'orbit', label: 'Tata Surya', title: 'Mode Cahaya Alami · 3 Planet Mengorbit' },
 ];
 
+const QUICK_CHIPS = [
+  { label: 'Caranya aja', value: 'jangan kasih jawaban langsung, jelaskan langkah caranya saja' },
+  { label: 'Jelaskan dari dasar', value: 'jelaskan konsepnya pelan-pelan dari dasar agar mudah dipahami' },
+  { label: 'Beri soal mirip', value: 'setelah membahas, berikan 1 soal latihan mirip beserta kunci singkatnya' },
+];
+
+const SAMPLE_QUESTIONS = [
+  {
+    tag: 'Penalaran Matematika',
+    title: 'Contoh UTBK · Penalaran Matematika',
+    text: 'Diketahui fungsi kuadrat $f(x) = x^2 - 6x + 5$. Jika $x_1$ dan $x_2$ adalah akar-akar persamaan $f(x) = 0$ dengan $x_1 > x_2$, maka nilai dari $2x_1 - x_2$ adalah ...\nA. 5\nB. 7\nC. 9\nD. 11\nE. 13',
+  },
+  {
+    tag: 'Literasi Bahasa',
+    title: 'Contoh UTBK · Literasi Bahasa',
+    text: 'Bacalah teks berikut:\n"Peningkatan suhu rata-rata permukaan laut sebesar 1°C dalam dua dekade terakhir memicu pemutihan terumbu karang secara luas di perairan tropis. Akibatnya, populasi ikan karang menurun hingga 35%, yang secara langsung menekan pendapatan nelayan tradisional di wilayah pesisir."\n\nBerdasarkan teks di atas, simpulan yang PALING TEPAT adalah ...\nA. Nelayan tradisional menjadi penyebab utama rusaknya terumbu karang.\nB. Kenaikan suhu laut berdampak berantai terhadap ekosistem karang dan ekonomi pesisir.\nC. Semua spesies ikan di laut tropis akan punah dalam dua dekade mendatang.\nD. Pemutihan terumbu karang hanya terjadi di luar perairan tropis.\nE. Pendapatan nelayan meningkat seiring kenaikan suhu laut.',
+  },
+];
+
 const ETA_DEFAULT = { cepat: 4.5, teliti: 11 };
 const readEta = m => { try { const a = JSON.parse(localStorage['eta_' + m] || '[]'); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : ETA_DEFAULT[m]; } catch { return ETA_DEFAULT[m]; } };
 const pushEta = (m, s) => { try { const a = JSON.parse(localStorage['eta_' + m] || '[]'); a.push(s); localStorage['eta_' + m] = JSON.stringify(a.slice(-5)); } catch {} };
 const readHist = () => { try { return JSON.parse(localStorage.hist || '[]'); } catch { return []; } };
-const isIncompleteAns = s => /soal kurang lengkap|kurang jelas/i.test(String(s || '').slice(0, 140));
+const isIncompleteAns = s => /soal kurang lengkap|kurang jelas/i.test(String(s || '').slice(0, 160));
 const histType = x => x.type || (x.err || isIncompleteAns(x.ans) ? 'error' : 'answer');
 
 function normalizeMath(md) {
   return String(md || '')
     .replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => `$$${m}$$`)
     .replace(/\\\((.+?)\\\)/g, (_, m) => `$${m}$`);
+}
+
+function parseAnswer(raw) {
+  let rest = String(raw || '').trim();
+  let transcribed = '';
+  const mSoal = rest.match(/\[SOAL_TERBACA\]([\s\S]*?)\[\/SOAL_TERBACA\]/i);
+  if (mSoal) {
+    transcribed = mSoal[1].trim();
+    rest = rest.replace(mSoal[0], '').trim();
+  } else if (/^\[SOAL_TERBACA\]/i.test(rest)) {
+    // sedang streaming blok transkripsi
+    transcribed = rest.replace(/^\[SOAL_TERBACA\]\s*/i, '');
+    rest = '';
+  }
+
+  let finalAns = '';
+  const mAns = rest.match(/^\*\*Jawaban\s*:\s*([\s\S]+?)\*\*\s*(?:\n|$)/i);
+  if (mAns) {
+    finalAns = mAns[1].trim();
+    rest = rest.slice(mAns[0].length).trim();
+  }
+  return { transcribed, finalAns, body: rest };
 }
 
 function friendlyError(raw) {
@@ -47,14 +89,17 @@ function friendlyError(raw) {
 export default function App() {
   const [theme, setTheme] = useState('saturn');
   const [camHidden, setCamHidden] = useState(false);
-  const [zenMode, setZenMode] = useState(false); // lihat 3D kosmos layar penuh tanpa kamera & jawaban
+  const [zenMode, setZenMode] = useState(false);
   const [leftTab, setLeftTab] = useState('camera'); // 'camera' | 'doc'
-  const [activeDoc, setActiveDoc] = useState(null); // { kind: 'image'|'pdf'|'url', title, preview, blobUrl, url }
+  const [activeDoc, setActiveDoc] = useState(null);
   const [urlOpen, setUrlOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
+  const [cropDraft, setCropDraft] = useState(null); // { src, sourceType, title }
 
   const [status, setStatus] = useState('idle'); // idle | scanning | streaming | done | error
   const [live, setLive] = useState(false);
+  const [torchCap, setTorchCap] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [camErr, setCamErr] = useState('');
   const [badge, setBadge] = useState('');
   const [answer, setAnswer] = useState('');
@@ -67,13 +112,17 @@ export default function App() {
   const [elapsed, setElapsed] = useState(0);
   const [expected, setExpected] = useState(4.5);
 
+  const [editingSoal, setEditingSoal] = useState(false);
+  const [soalDraft, setSoalDraft] = useState('');
+  const [savedNotice, setSavedNotice] = useState(false);
+
   const [hist, setHist] = useState([]);
   const [histTab, setHistTab] = useState('answer');
   const [drawer, setDrawer] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
-  const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup'
+  const [authMode, setAuthMode] = useState('login');
   const [authEmail, setAuthEmail] = useState('');
   const [authPass, setAuthPass] = useState('');
   const [authMsg, setAuthMsg] = useState('');
@@ -83,15 +132,14 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [flipX, setFlipX] = useState(false);
   const [pressed3d, setPressed3d] = useState(false);
-  const [frozenImg, setFrozenImg] = useState(''); // bekukan foto yg baru terjepret agar user bisa langsung turunkan HP
+  const [frozenImg, setFrozenImg] = useState('');
   const [flash, setFlash] = useState(false);
 
-  // Chatbot di container Jawaban
-  const [chatMsgs, setChatMsgs] = useState([]); // [{ role: 'user'|'assistant', text }]
+  const [chatMsgs, setChatMsgs] = useState([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
 
-  const video = useRef(), canvas = useRef(), stream = useRef(), card = useRef(), ansBody = useRef();
+  const video = useRef(), canvas = useRef(), stream = useRef(), card = useRef(), ansBody = useRef(), chatInputRef = useRef(), fileInputRef = useRef();
   const facing = useRef('user'), busyRef = useRef(false), ignoreUntil = useRef(0);
   const abortRef = useRef(null), tStart = useRef(0), alertTimer = useRef();
   const noteRef = useRef(''); noteRef.current = note;
@@ -112,7 +160,6 @@ export default function App() {
     setTheme(t === 'sun' || t === 'orbit' ? t : 'saturn');
     setHist(readHist());
     setFlipX(localStorage.flipX === '1');
-    // Di HP/tablet layar sentuh, default pakai kamera belakang ('environment') agar langsung arah ke soal
     if (matchMedia('(pointer: coarse)').matches) facing.current = 'environment';
     if (isSupabaseConfigured && supabase) {
       getTotalSolved().then(n => { if (n !== null) setTotalSolved(n); });
@@ -145,9 +192,11 @@ export default function App() {
     });
   };
 
-  /* ---- kamera ---- */
+  /* ---- kamera (resolusi tinggi 1920x1080 + dukungan Flash/Torch) ---- */
   const startCam = useCallback(async () => {
     setCamErr('');
+    setTorchOn(false);
+    setTorchCap(false);
     try {
       stream.current?.getTracks().forEach(t => t.stop());
       stream.current = await navigator.mediaDevices.getUserMedia({
@@ -156,20 +205,37 @@ export default function App() {
       });
       video.current.srcObject = stream.current;
       await video.current.play();
+      const track = stream.current.getVideoTracks()[0];
+      const caps = track?.getCapabilities ? track.getCapabilities() : {};
+      setTorchCap(Boolean(caps?.torch));
       setLive(true);
       setBadge(`${video.current.videoWidth}×${video.current.videoHeight}`);
     } catch (e) {
       setCamErr(e.name === 'NotAllowedError'
         ? 'Izin kamera ditolak. Izinkan lewat ikon gembok di address bar.'
-        : `Kamera tidak bisa dibuka (${e.name}). Pakai "Upload PDF / Foto".`);
+        : `Kamera tidak bisa dibuka (${e.name}). Pakai tab "Upload" atau "URL".`);
     }
   }, []);
+
+  const toggleTorch = async () => {
+    const track = stream.current?.getVideoTracks?.()[0];
+    if (!track || !torchCap) return;
+    try {
+      const next = !torchOn;
+      await track.applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {
+      setTorchCap(false);
+    }
+  };
 
   const stopCam = useCallback(() => {
     stream.current?.getTracks().forEach(t => t.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
     setLive(false);
+    setTorchOn(false);
+    setTorchCap(false);
     setAuto(false);
     setFrozenImg('');
     setBadge('');
@@ -190,14 +256,14 @@ export default function App() {
     abortRef.current?.abort();
   }, []);
 
-  const draw = (src, w, h, max = 1600) => {
+  const draw = (src, w, h, max = 1440) => {
     const s = Math.min(1, max / Math.max(w, h)), c = canvas.current, ctx = c.getContext('2d');
     c.width = Math.round(w * s); c.height = Math.round(h * s);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (src === video.current && flipRef.current) { ctx.translate(c.width, 0); ctx.scale(-1, 1); }
     ctx.drawImage(src, 0, 0, c.width, c.height);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    return c.toDataURL('image/jpeg', 0.9);
+    return c.toDataURL('image/jpeg', 0.85);
   };
   const grab = () => draw(video.current, video.current.videoWidth, video.current.videoHeight);
 
@@ -223,10 +289,10 @@ export default function App() {
     }
   }, []);
 
-  /* ---- solve (kamera, foto, PDF, atau URL) ---- */
+  /* ---- solve (kamera, foto, PDF, URL, atau teks soal) ---- */
   const cancelSolve = () => { abortRef.current?.abort(); };
 
-  const solveSource = useCallback(async ({ image, file, url, sourceType = 'camera', title = '', previewImg = '', force = false }) => {
+  const solveSource = useCallback(async ({ image, file, url, text, sourceType = 'camera', title = '', previewImg = '', force = false }) => {
     if (busyRef.current) {
       if (!force) return;
       abortRef.current?.abort();
@@ -235,11 +301,17 @@ export default function App() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
+    // Auto-collapse kamera di layar HP agar area JAWABAN & CHAT langsung menguasai layar!
+    if (typeof window !== 'undefined' && window.innerWidth <= 860) {
+      setCamHidden(true);
+    }
+
     const t0 = performance.now(); tStart.current = t0;
     const mode = carefulRef.current ? 'teliti' : 'cepat';
     setExpected(readEta(mode)); setElapsed(0); showAlert(null);
+    setEditingSoal(false); setSavedNotice(false);
     setStatus('scanning'); setError(''); setAnswer(''); setChatMsgs([]);
-    setBadge(sourceType === 'pdf' ? 'Membaca PDF…' : sourceType === 'url' ? 'Membaca halaman…' : 'Membaca soal…');
+    setBadge(sourceType === 'pdf' ? 'Membaca PDF…' : sourceType === 'url' ? 'Membaca halaman…' : 'Membaca rumus…');
 
     let acc = '';
     let idleTimer = null;
@@ -252,7 +324,7 @@ export default function App() {
       const r = await fetch('/api/solve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image, file, url, note: noteRef.current, mode }),
+        body: JSON.stringify({ image, file, url, text, note: noteRef.current, mode }),
         signal: ctrl.signal,
       });
       if (!r.ok) {
@@ -265,7 +337,7 @@ export default function App() {
         if (done) break;
         if (!acc) {
           setStatus('streaming');
-          setBadge(`Mulai menjawab · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+          setBadge(`Menyusun langkah · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
         }
         acc += dec.decode(value, { stream: true });
         setAnswer(acc);
@@ -280,7 +352,7 @@ export default function App() {
       const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
       const inc = isIncompleteAns(acc);
       pushHist({
-        t: Date.now(), sourceType, title, url: url || '', img: t, ans: acc,
+        t: Date.now(), sourceType: sourceType === 'text' ? 'camera' : sourceType, title, url: url || '', img: t, ans: acc,
         type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '',
       });
     } catch (e) {
@@ -291,14 +363,14 @@ export default function App() {
         setBadge(`Selesai · ${dur.toFixed(1)} detik`);
         const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
         const inc = isIncompleteAns(acc);
-        pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: acc, type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
+        pushHist({ t: Date.now(), sourceType: sourceType === 'text' ? 'camera' : sourceType, title, url: url || '', img: t, ans: acc, type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
       } else if (e.name === 'AbortError') {
         if (abortRef.current === ctrl) { setStatus('idle'); setBadge('Dibatalkan'); }
       } else {
         const nice = friendlyError(e.message);
         setError(nice); setStatus('error'); setBadge('Gagal');
         const t = image ? await thumb(image).catch(() => '') : '';
-        pushHist({ t: Date.now(), sourceType, title, url: url || '', img: t, ans: '', err: nice, type: 'error', reason: 'Eror' });
+        pushHist({ t: Date.now(), sourceType: sourceType === 'text' ? 'camera' : sourceType, title, url: url || '', img: t, ans: '', err: nice, type: 'error', reason: 'Eror' });
       }
     } finally {
       clearTimeout(idleTimer);
@@ -319,32 +391,35 @@ export default function App() {
     return () => clearInterval(id);
   }, [status]);
 
+  // Jepret manual -> buka Crop & Rotate dulu agar soal nomor lain bisa dibuang!
   const shoot = useCallback(() => {
     if (!(stream.current && live)) return;
-    try {
-      const { text, sharp, light } = analyzeFrame(video.current);
-      if (light < TH.dark) showAlert({ type: 'warn', msg: 'Terlalu gelap', tip: 'Tambah cahaya agar soal terbaca jelas.' }, 3200);
-      else if (text < 0.08) showAlert({ type: 'warn', msg: 'Soal tidak terdeteksi', tip: 'Dekatkan kamera ke soal sampai teks masuk bingkai.' }, 3200);
-      else if (sharp < TH.sharp) showAlert({ type: 'warn', msg: 'Gambar agak buram', tip: 'Tahan stabil dan sesuaikan jarak fokus.' }, 3200);
-    } catch {}
     const img = grab();
-    snapFreeze(img);
-    setActiveDoc({ kind: 'image', title: 'Hasil Scan Kamera', preview: img });
-    solveSource({ image: img, sourceType: 'camera', title: 'Scan Kamera', force: true });
-  }, [live, solveSource, showAlert, snapFreeze]);
+    setCropDraft({ src: img, sourceType: 'camera', title: 'Scan Kamera' });
+  }, [live]);
+
+  const confirmCrop = useCallback((croppedDataUrl) => {
+    const draft = cropDraft;
+    setCropDraft(null);
+    if (!draft) return;
+    if (draft.sourceType === 'camera') snapFreeze(croppedDataUrl);
+    setActiveDoc({ kind: 'image', title: draft.title, preview: croppedDataUrl });
+    if (draft.sourceType !== 'camera') setLeftTab('doc');
+    solveSource({ image: croppedDataUrl, sourceType: draft.sourceType, title: draft.title, previewImg: croppedDataUrl, force: true });
+  }, [cropDraft, snapFreeze, solveSource]);
 
   useEffect(() => {
     const k = e => {
-      if (e.code === 'Space' && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName) && !camHidden && !zenMode && leftTab === 'camera') {
+      if (e.code === 'Space' && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName) && !camHidden && !zenMode && !cropDraft && leftTab === 'camera') {
         e.preventDefault();
         shoot();
       }
     };
     addEventListener('keydown', k);
     return () => removeEventListener('keydown', k);
-  }, [shoot, camHidden, zenMode, leftTab]);
+  }, [shoot, camHidden, zenMode, cropDraft, leftTab]);
 
-  /* ---- upload PDF atau Foto ---- */
+  /* ---- upload PDF atau Foto (Foto otomatis masuk Crop & Rotate) ---- */
   const onFile = e => {
     const f = e.target.files[0]; if (!f) return;
     e.target.value = '';
@@ -364,10 +439,8 @@ export default function App() {
     }
     const i = new Image();
     i.onload = () => {
-      const dataUrl = draw(i, i.width, i.height);
-      setActiveDoc({ kind: 'image', title: f.name, preview: dataUrl });
-      setLeftTab('doc');
-      solveSource({ image: dataUrl, sourceType: 'image', title: f.name, previewImg: dataUrl, force: true });
+      const dataUrl = draw(i, i.width, i.height, 1600);
+      setCropDraft({ src: dataUrl, sourceType: 'image', title: f.name });
     };
     i.src = URL.createObjectURL(f);
   };
@@ -381,6 +454,21 @@ export default function App() {
     setLeftTab('doc');
     setUrlOpen(false);
     solveSource({ url: u, sourceType: 'url', title: u, force: true });
+  };
+
+  /* ---- coba contoh soal UTBK (1 klik) ---- */
+  const trySample = s => {
+    setActiveDoc({ kind: 'text', title: s.title, text: s.text });
+    solveSource({ text: s.text, sourceType: 'text', title: s.title, force: true });
+  };
+
+  /* ---- edit & kirim ulang "Soal yang terbaca" ---- */
+  const resubmitEditedSoal = e => {
+    e.preventDefault();
+    const t = soalDraft.trim();
+    if (!t) return;
+    setEditingSoal(false);
+    solveSource({ text: t, sourceType: 'text', title: 'Koreksi Soal', force: true });
   };
 
   /* ---- chatbot di container Jawaban ---- */
@@ -419,16 +507,16 @@ export default function App() {
       }
       setStatus('done');
     } catch (err) {
-      setChatMsgs([...nextMsgs, { role: 'assistant', text: `**Gagal:** ${err.message}` }]);
+      setChatMsgs([...nextMsgs, { role: 'assistant', text: `**Gagal:** ${friendlyError(err.message)}` }]);
       setStatus('error');
     } finally {
       setChatBusy(false);
     }
   };
 
-  /* ---- auto scan: tunggu deteksi wajah siap + cek transisi teks tajam ---- */
+  /* ---- auto scan: tunggu deteksi wajah siap + gambar diam stabil ~1 detik (4 tick x 250ms) ---- */
   useEffect(() => {
-    if (!auto || !live || camHidden || zenMode || leftTab !== 'camera') { setAlertBox(null); setVfState(''); return; }
+    if (!auto || !live || camHidden || zenMode || cropDraft || leftTab !== 'camera') { setAlertBox(null); setVfState(''); return; }
     let dead = false, det = null, detReady = false, face = 0, lastFaceAt = 0, prev = null, last = null, stable = 0, lastHint = '';
     const hint = (msg, st, al) => {
       const key = msg + '|' + (al?.msg || '');
@@ -453,7 +541,6 @@ export default function App() {
     const id = setInterval(() => {
       const v = video.current;
       if (dead || !v?.videoWidth || busyRef.current || chatBusyRef.current || performance.now() < ignoreUntil.current) { prev = null; stable = 0; return; }
-      // Jeda otomatis saat pengguna sedang mengetik di chat / catatan agar tidak tiba-tiba scan wajah!
       if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
         stable = 0;
         return hint('Auto-scan jeda saat mengetik…', 'wait');
@@ -472,20 +559,21 @@ export default function App() {
       }
       if (light < TH.dark) {
         stable = 0;
-        return hint('', 'wait', { type: 'warn', msg: 'Terlalu gelap', tip: 'Tambah cahaya agar soal terbaca jelas.' });
+        return hint('', 'wait', { type: 'warn', msg: 'Terlalu gelap', tip: 'Tambah cahaya atau nyalakan Flash agar soal terbaca.' });
       }
       if (text < TH.text) {
         stable = 0;
         return hint('', 'wait', { type: 'warn', msg: 'Soal belum terdeteksi', tip: 'Dekatkan soal ke dalam bingkai kamera sampai teks jelas.' });
       }
-      if (moving) { stable = 0; return hint('Tahan sebentar…', 'wait'); }
+      if (moving) { stable = 0; return hint('Tahan stabil…', 'wait'); }
       if (sharp < TH.sharp) {
         stable = 0;
         return hint('', 'wait', { type: 'warn', msg: 'Tulisan belum tajam / buram', tip: 'Tahan stabil & sesuaikan jarak sampai tulisan fokus.' });
       }
       if (last && sigDiff(sig, last) < 10) return hint('Soal sudah terjepret — ganti soal berikutnya', 'wait');
-      hint('Soal jelas & tajam · menjepret otomatis…', 'ready');
-      if (++stable >= 2) {
+      hint('Stabil & tajam · menjepret…', 'ready');
+      // 4 tick x 250ms = ~1 detik stabil sebelum auto-jepret
+      if (++stable >= 4) {
         stable = 0; last = sig;
         const img = grab();
         snapFreeze(img);
@@ -495,7 +583,7 @@ export default function App() {
     }, 250);
 
     return () => { dead = true; clearInterval(id); clearInterval(faceId); setBadge(''); setVfState(''); setAlertBox(null); };
-  }, [auto, live, camHidden, zenMode, leftTab, solveSource, snapFreeze]);
+  }, [auto, live, camHidden, zenMode, cropDraft, leftTab, solveSource, snapFreeze]);
 
   /* ---- tilt 3D frame interaktif ---- */
   const tilt = e => {
@@ -519,32 +607,43 @@ export default function App() {
 
   const openHistItem = x => {
     setChatMsgs([]);
+    setEditingSoal(false);
     if (x.err && !x.ans) { setAnswer(''); setError(x.err); setStatus('error'); }
     else { setError(''); setAnswer(x.ans); setStatus('done'); }
-    if (x.img) {
-      setActiveDoc({ kind: 'image', title: x.title || 'Soal Tersimpan', preview: x.img });
-    } else if (x.url) {
-      setActiveDoc({ kind: 'url', title: x.title || x.url, url: x.url });
-    } else if (x.sourceType === 'pdf') {
-      setActiveDoc({ kind: 'pdf', title: x.title || 'Dokumen PDF', blobUrl: '' });
-    }
+    if (x.img) setActiveDoc({ kind: 'image', title: x.title || 'Soal Tersimpan', preview: x.img });
+    else if (x.url) setActiveDoc({ kind: 'url', title: x.title || x.url, url: x.url });
+    else if (x.sourceType === 'pdf') setActiveDoc({ kind: 'pdf', title: x.title || 'Dokumen PDF', blobUrl: '' });
     setDrawer(false);
   };
 
-  const copy = async () => { await navigator.clipboard.writeText(answer); setCopied(true); setTimeout(() => setCopied(false), 1200); };
+  const copy = async () => { await navigator.clipboard.writeText(answer.replace(/\[\/?SOAL_TERBACA\]/gi, '').trim()); setCopied(true); setTimeout(() => setCopied(false), 1200); };
+
+  const manualSaveHist = () => {
+    if (!answer) return;
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 1500);
+  };
+
+  const askPart = () => {
+    setChatInput('Jelaskan lebih detail bagian langkah penyelesaiannya: ');
+    chatInputRef.current?.focus();
+  };
 
   const isBusy = status === 'scanning' || status === 'streaming' || chatBusy;
   const showBigOrb = status === 'scanning' && !answer && !chatMsgs.length;
   const remain = Math.max(0, expected - elapsed);
   const etaText = status === 'streaming'
-    ? (remain > 0.5 ? `Menulis jawaban · ≈ ${remain.toFixed(1)} dtk` : 'Menulis jawaban…')
-    : remain > 0.5 ? `≈ ${remain.toFixed(1)} detik lagi` : 'Hampir selesai…';
+    ? (remain > 0.5 ? `Menyusun langkah · ≈ ${remain.toFixed(1)} dtk` : 'Menyusun langkah…')
+    : remain > 0.5 ? `Membaca rumus · ≈ ${remain.toFixed(1)} dtk` : 'Hampir selesai…';
   const stage = status === 'streaming' ? 2 : elapsed < 0.7 ? 0 : 1;
   const pct = Math.min(95, (elapsed / Math.max(expected, 1)) * 100);
-  const isIncomplete = isIncompleteAns(answer);
+  const parsed = parseAnswer(answer);
+  const isIncomplete = isIncompleteAns(parsed.body || answer);
   const ansHist = hist.filter(x => histType(x) === 'answer');
   const errHist = hist.filter(x => histType(x) === 'error');
   const shownHist = histTab === 'answer' ? ansHist : errHist;
+  const hasSavedOrDoc = Boolean(activeDoc || ansHist.length > 0);
+
   const clearCurrentTab = () => {
     const keep = hist.filter(x => histType(x) !== histTab);
     setHist(keep);
@@ -620,12 +719,7 @@ export default function App() {
                     <span className="m-label">Tema 3D Kosmos</span>
                     <div className="m-modes">
                       {MODES.map(m => (
-                        <button
-                          key={m.id}
-                          className={theme === m.id ? 'active' : ''}
-                          onClick={() => selectTheme(m.id)}
-                          title={m.title}
-                        >
+                        <button key={m.id} className={theme === m.id ? 'active' : ''} onClick={() => selectTheme(m.id)} title={m.title}>
                           <span className={`dot dot-${m.id}`} />{m.label}
                         </button>
                       ))}
@@ -661,45 +755,46 @@ export default function App() {
         </header>
 
         <main className={`workspace ${camHidden ? 'cam-hidden' : ''}`}>
-          <button
-            className={`cam-reopen glass ${camHidden && !zenMode ? 'show' : ''}`}
-            onClick={() => setCamHidden(false)}
-            title="Tampilkan panel kamera / soal"
-            aria-label="Tampilkan panel kamera / soal"
-          >
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="9 6 15 12 9 18" />
-            </svg>
-            <span>{leftTab === 'doc' ? 'Soal' : 'Kamera'}</span>
-          </button>
+          {/* Bar tipis di atas jawaban saat kamera dilipat (menampilkan thumbnail soal + Scan Baru) */}
+          <div className={`cam-reopen glass ${camHidden && !zenMode ? 'show' : ''}`}>
+            <div className="reopen-left" onClick={() => setCamHidden(false)} role="button" tabIndex={0}>
+              {activeDoc?.preview ? (
+                <img className="reopen-thumb" src={activeDoc.preview} alt="" />
+              ) : (
+                <span className="reopen-ic">📷</span>
+              )}
+              <div className="reopen-meta">
+                <b>{activeDoc?.title || 'Panel Kamera'}</b>
+                <small>{isBusy ? etaText : 'Ketuk untuk scan soal baru'}</small>
+              </div>
+            </div>
+            <button className="primary sm-btn" onClick={() => { setCamHidden(false); setLeftTab('camera'); }}>Scan Baru</button>
+          </div>
 
           <section className="scanner" aria-hidden={camHidden}>
             <div className="scanner-inner">
-              {/* Switch panel kiri: Kamera <-> Lihat Soal */}
-              <div className="panel-switch">
-                <div className="seg glass" role="tablist">
-                  <button role="tab" aria-selected={leftTab === 'camera'} className={leftTab === 'camera' ? 'active' : ''} onClick={() => setLeftTab('camera')}>
-                    Kamera
+              {/* Navigasi 1 baris ringkas: Kamera | Upload | URL (+ Lihat Soal jika sudah ada soal) */}
+              <div className="nav-seg glass" role="tablist">
+                <button role="tab" aria-selected={leftTab === 'camera' && !urlOpen} className={leftTab === 'camera' && !urlOpen ? 'active' : ''} onClick={() => { setLeftTab('camera'); setUrlOpen(false); }}>
+                  📷 Kamera
+                </button>
+                <button type="button" onClick={() => fileInputRef.current?.click()}>
+                  📄 Upload
+                </button>
+                <button type="button" className={urlOpen ? 'active' : ''} onClick={() => setUrlOpen(v => !v)}>
+                  🔗 URL
+                </button>
+                {hasSavedOrDoc && (
+                  <button role="tab" aria-selected={leftTab === 'doc' && !urlOpen} className={leftTab === 'doc' && !urlOpen ? 'active' : ''} onClick={() => { setLeftTab('doc'); setUrlOpen(false); }}>
+                    📑 Soal {ansHist.length > 0 && <span>{ansHist.length}</span>}
                   </button>
-                  <button role="tab" aria-selected={leftTab === 'doc'} className={leftTab === 'doc' ? 'active' : ''} onClick={() => setLeftTab('doc')}>
-                    Lihat Soal {ansHist.length > 0 && <span>{ansHist.length}</span>}
-                  </button>
-                </div>
-                <div className="quick-src">
-                  <label className="ghost sm">Upload PDF / Foto<input type="file" accept="image/*,application/pdf,.pdf" hidden onChange={onFile} /></label>
-                  <button className={`ghost sm ${urlOpen ? 'on-pill' : ''}`} onClick={() => setUrlOpen(v => !v)}>Baca URL</button>
-                </div>
+                )}
+                <input ref={fileInputRef} type="file" accept="image/*,application/pdf,.pdf" hidden onChange={onFile} />
               </div>
 
               {urlOpen && (
                 <form className="url-bar glass" onSubmit={submitUrl}>
-                  <input
-                    type="url"
-                    required
-                    value={urlInput}
-                    onChange={e => setUrlInput(e.target.value)}
-                    placeholder="Tempel link halaman soal, mis. https://..."
-                  />
+                  <input type="url" required value={urlInput} onChange={e => setUrlInput(e.target.value)} placeholder="Tempel link halaman soal (https://...)" />
                   <button type="submit" className="primary sm-btn" disabled={isBusy}>Baca</button>
                 </form>
               )}
@@ -718,8 +813,8 @@ export default function App() {
                     className="cam-edge-toggle"
                     onClick={e => { e.stopPropagation(); setCamHidden(true); }}
                     onPointerDown={e => e.stopPropagation()}
-                    title="Sembunyikan panel kiri ke sidebar"
-                    aria-label="Sembunyikan panel kiri ke sidebar"
+                    title="Lipat panel kamera"
+                    aria-label="Lipat panel kamera"
                   >
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
                       <polyline points="15 6 9 12 15 18" />
@@ -738,7 +833,7 @@ export default function App() {
                       </div>
                     )}
                     <div className="frame"><i /><i /><i /><i /></div>
-                    {live && !frozenImg && !isBusy && <div className="crop-guide"><span>Posisikan teks soal di dalam bingkai ini</span></div>}
+                    {live && !frozenImg && !isBusy && <div className="crop-guide"><span>Posisikan teks soal di dalam bingkai</span></div>}
                     <div className="scanline" />
                     {!live && (
                       <div className="empty">
@@ -748,12 +843,7 @@ export default function App() {
                       </div>
                     )}
                     {live && (
-                      <button
-                        className={`mirror ${flipX ? 'on' : ''}`}
-                        onClick={toggleFlip}
-                        aria-pressed={flipX}
-                        title="Klik jika tulisan soal terlihat terbalik kiri-kanan"
-                      >
+                      <button className={`mirror ${flipX ? 'on' : ''}`} onClick={toggleFlip} aria-pressed={flipX} title="Balik kiri-kanan jika teks terlihat mirror">
                         ⇆ {flipX ? 'Teks Dibalik' : 'Normal'}
                       </button>
                     )}
@@ -766,27 +856,26 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* VIEW 2: LIHAT SOAL (PDF / FOTO / URL TERSIMPAN) */}
+                  {/* VIEW 2: LIHAT SOAL */}
                   {leftTab === 'doc' && (
                     <div className="vf doc-view">
                       {!activeDoc && (
                         <div className="empty">
-                          <p className="serif">Belum ada file soal dibuka.</p>
-                          <label className="primary" style={{ cursor: 'pointer' }}>Upload PDF / Foto<input type="file" accept="image/*,application/pdf,.pdf" hidden onChange={onFile} /></label>
-                          <small style={{ color: 'var(--muted)' }}>Atau pilih soal tersimpan di bawah.</small>
+                          <p className="serif">Belum ada soal dibuka.</p>
+                          <button className="primary" onClick={() => fileInputRef.current?.click()}>Upload PDF / Foto</button>
                         </div>
                       )}
                       {activeDoc?.kind === 'image' && <img className="doc-img" src={activeDoc.preview} alt={activeDoc.title} />}
                       {activeDoc?.kind === 'pdf' && (
                         activeDoc.blobUrl
                           ? <iframe className="doc-pdf" src={activeDoc.blobUrl} title={activeDoc.title} />
-                          : <div className="empty"><p className="serif">{activeDoc.title}</p><small>Pratinjau PDF hanya tersedia selama sesi ini. Unggah ulang jika ingin melihat halamannya.</small></div>
+                          : <div className="empty"><p className="serif">{activeDoc.title}</p><small>Pratinjau PDF hanya tersedia selama sesi ini.</small></div>
                       )}
                       {activeDoc?.kind === 'url' && (
-                        <div className="empty">
-                          <p className="serif">Soal dari Website</p>
-                          <a className="doc-link" href={activeDoc.url} target="_blank" rel="noreferrer">{activeDoc.url}</a>
-                        </div>
+                        <div className="empty"><p className="serif">Soal dari Website</p><a className="doc-link" href={activeDoc.url} target="_blank" rel="noreferrer">{activeDoc.url}</a></div>
+                      )}
+                      {activeDoc?.kind === 'text' && (
+                        <div className="doc-text-view md"><ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(activeDoc.text)}</ReactMarkdown></div>
                       )}
                       {activeDoc && <div className="badge">{activeDoc.title}</div>}
                     </div>
@@ -795,30 +884,51 @@ export default function App() {
               </div>
 
               {leftTab === 'camera' ? (
-                <>
-                  <div className="controls">
-                    <button className="shutter" onClick={shoot} disabled={!live} aria-label="Scan soal"><span /></button>
-                    <div className="side">
-                      <label className="toggle"><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} disabled={!live} /><span className="sw" /><span>Auto-scan <em>deteksi soal, abaikan wajah</em></span></label>
-                      <label className="toggle"><input type="checkbox" checked={careful} onChange={e => setCareful(e.target.checked)} /><span className="sw" /><span>Mode teliti <em>lebih akurat, lebih lambat</em></span></label>
-                      <div className="row">
-                        {live ? (
-                          <button className="ghost sm danger-btn" onClick={stopCam}>Matikan kamera</button>
-                        ) : (
-                          <button className="ghost sm" onClick={startCam}>Nyalakan kamera</button>
-                        )}
-                        <button className="ghost sm" onClick={flipCam}>Ganti kamera</button>
+                /* Kontainer Glass Card gelap agar seluruh kontrol & teks selalu kontras di atas Saturnus/Matahari */
+                <div className="ctrl-card glass">
+                  {/* Progressive Disclosure: tombol shutter, flash, ganti & matikan kamera hanya muncul saat kamera menyala */}
+                  {live && (
+                    <div className="controls">
+                      <button className="shutter" onClick={shoot} aria-label="Jepret & Crop soal"><span /></button>
+                      <div className="side">
+                        <label className="toggle"><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /><span className="sw" /><span>Auto-scan <em>stabil ~1 dtk, abaikan wajah</em></span></label>
+                        <label className="toggle"><input type="checkbox" checked={careful} onChange={e => setCareful(e.target.checked)} /><span className="sw" /><span>Mode teliti <em>lebih akurat, lebih lambat</em></span></label>
+                        <div className="row">
+                          {torchCap && (
+                            <button className={`ghost sm ${torchOn ? 'on-pill' : ''}`} onClick={toggleTorch}>⚡ Flash {torchOn ? 'ON' : 'OFF'}</button>
+                          )}
+                          <button className="ghost sm" onClick={flipCam}>Ganti kamera</button>
+                          <button className="ghost sm danger-btn" onClick={stopCam}>Matikan</button>
+                        </div>
                       </div>
                     </div>
+                  )}
+
+                  {!live && (
+                    <div className="ctrl-row-compact">
+                      <label className="toggle"><input type="checkbox" checked={careful} onChange={e => setCareful(e.target.checked)} /><span className="sw" /><span>Mode teliti</span></label>
+                      <span className="hint">Nyalakan kamera di atas untuk mulai scan</span>
+                    </div>
+                  )}
+
+                  <input className="note-in" value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder='Catatan ke AI (opsional), mis. "caranya aja"' />
+
+                  <div className="chips">
+                    {QUICK_CHIPS.map(ch => {
+                      const active = note === ch.value;
+                      return (
+                        <button key={ch.label} type="button" className={`chip ${active ? 'active' : ''}`} onClick={() => setNote(active ? '' : ch.value)}>
+                          {ch.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <input className="note glass" value={note} onChange={e => setNote(e.target.value)} maxLength={300} placeholder={'Catatan khusus ke AI, mis. "jangan kasih jawaban langsung, caranya aja"'} />
-                  <p className="hint"><kbd>Spasi</kbd> untuk scan · pastikan seluruh soal dan pilihan masuk bingkai</p>
-                </>
+                </div>
               ) : (
                 <div className="saved-strip glass">
-                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill" title={user ? 'Tersinkron privat ke akunmu (RLS ketat)' : 'Hanya tersimpan di browser perangkatmu'}>{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span></div>
+                  <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill">{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span></div>
                   {!ansHist.length ? (
-                    <p className="hint">Belum ada soal tersimpan. Scan kamera atau upload PDF/foto dulu.</p>
+                    <p className="hint">Belum ada soal tersimpan.</p>
                   ) : (
                     <div className="s-list">
                       {ansHist.slice(0, 10).map(x => (
@@ -836,7 +946,7 @@ export default function App() {
 
           <section className="answer glass">
             <div className="a-head">
-              <span className="label">Jawaban & Chat</span>
+              <span className="label">Jawaban &amp; Chat</span>
               {!showBigOrb && <div className="mini-orb"><MiniOrb status={status} mode={theme} /></div>}
               {isBusy && <span className="eta-s">{etaText}</span>}
               {!isBusy && isIncomplete && <span className="warn-pill">Soal kurang lengkap</span>}
@@ -845,13 +955,13 @@ export default function App() {
               {answer && !isBusy && <button className="ghost sm" onClick={copy}>{copied ? 'Tersalin' : 'Salin'}</button>}
             </div>
 
-            <div className={`a-body ${answer ? 'md' : ''}`} ref={ansBody}>
+            <div className="a-body" ref={ansBody}>
               {showBigOrb && (
                 <div className="thinking">
                   <div className="big-orb"><MiniOrb status={status} mode={theme} /></div>
                   <p className="serif eta">{etaText}</p>
                   <ol className="steps">
-                    {['Mengirim soal', 'Membaca isi', 'Menyusun jawaban'].map((s, i) => (
+                    {['Membaca rumus', 'Menganalisis soal', 'Menyusun langkah'].map((s, i) => (
                       <li key={s} className={i < stage ? 'done' : i === stage ? 'now' : ''}>{s}</li>
                     ))}
                   </ol>
@@ -863,14 +973,71 @@ export default function App() {
                   </div>
                 </div>
               )}
+
               {status === 'error' && !chatMsgs.length && <p className="err"><b>Gagal:</b> {error}</p>}
+
               {!isBusy && status !== 'error' && !answer && !chatMsgs.length && (
                 <div className="placeholder">
                   <p className="serif">Belum ada soal.</p>
-                  <p>Scan lewat kamera, upload PDF/foto, tempel URL, atau langsung ketik pertanyaan di kotak chat bawah.</p>
+                  <p>Scan lewat kamera, upload PDF/foto, tempel URL, atau coba langsung contoh soal UTBK:</p>
+                  <div className="sample-grid">
+                    {SAMPLE_QUESTIONS.map(s => (
+                      <button key={s.tag} className="sample-btn" onClick={() => trySample(s)}>
+                        <span>✦ Coba Contoh</span>
+                        <b>{s.tag}</b>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
-              {answer && <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(answer)}</ReactMarkdown>}
+
+              {/* Kotak Verifikasi "Soal yang Terbaca" + Edit & Kirim Ulang */}
+              {parsed.transcribed && (
+                <div className="transcribed-box">
+                  <div className="t-head">
+                    <span className="m-label">Soal yang Terbaca</span>
+                    {!isBusy && !editingSoal && (
+                      <button className="link-btn" style={{ fontSize: 12 }} onClick={() => { setSoalDraft(parsed.transcribed); setEditingSoal(true); }}>
+                        ✎ Edit &amp; Kirim Ulang
+                      </button>
+                    )}
+                  </div>
+                  {editingSoal ? (
+                    <form className="t-edit" onSubmit={resubmitEditedSoal}>
+                      <textarea rows={4} value={soalDraft} onChange={e => setSoalDraft(e.target.value)} />
+                      <div className="row" style={{ justifyContent: 'flex-end' }}>
+                        <button type="button" className="ghost sm" onClick={() => setEditingSoal(false)}>Batal</button>
+                        <button type="submit" className="primary sm-btn">Kirim Ulang ke AI</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="t-body md"><ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(parsed.transcribed)}</ReactMarkdown></div>
+                  )}
+                </div>
+              )}
+
+              {/* Kotak Highlight Khusus "Jawaban Akhir" agar langsung tertangkap dalam 1 detik */}
+              {parsed.finalAns && (
+                <div className="final-ans-box">
+                  <span className="m-label">Jawaban Akhir</span>
+                  <div className="final-ans-val md"><ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(parsed.finalAns)}</ReactMarkdown></div>
+                </div>
+              )}
+
+              {parsed.body && (
+                <div className="md ans-steps">
+                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(parsed.body)}</ReactMarkdown>
+                </div>
+              )}
+
+              {/* Bar Aksi di bawah jawaban AI */}
+              {answer && !isBusy && (
+                <div className="ans-actions">
+                  <button className="ghost sm" onClick={copy}>{copied ? '✓ Tersalin' : 'Salin'}</button>
+                  <button className="ghost sm" onClick={manualSaveHist}>{savedNotice ? '✓ Tersimpan di Riwayat' : 'Simpan ke Riwayat'}</button>
+                  <button className="ghost sm" onClick={askPart}>Tanya Bagian Ini</button>
+                </div>
+              )}
 
               {chatMsgs.length > 0 && (
                 <div className="chat-thread">
@@ -888,9 +1055,9 @@ export default function App() {
               )}
             </div>
 
-            {/* Input Chatbot selalu siap di bawah container Jawaban */}
             <form className="chat-bar" onSubmit={sendChat}>
               <input
+                ref={chatInputRef}
                 value={chatInput}
                 onChange={e => setChatInput(e.target.value)}
                 placeholder={answer ? 'Tanya lanjutan tentang soal ini…' : 'Ketik pertanyaan atau soal langsung di sini…'}
@@ -911,6 +1078,10 @@ export default function App() {
         </footer>
       </div>
 
+      {cropDraft && (
+        <CropModal src={cropDraft.src} onCancel={() => setCropDraft(null)} onConfirm={confirmCrop} />
+      )}
+
       {aboutOpen && (
         <div className="modal-bg" onClick={() => setAboutOpen(false)}>
           <div className="modal glass" onClick={e => e.stopPropagation()} role="dialog" aria-label="Tentang PindaiUTBK by Arva">
@@ -925,14 +1096,14 @@ export default function App() {
               <b>PindaiUTBK</b> adalah asisten belajar AI untuk menjawab dan membahas soal UTBK, matematika, fisika, kimia, biologi, penalaran, hingga tugas sekolah secara cepat dan akurat dengan rumus LaTeX.
             </p>
             <ul className="about-list">
-              <li><b>Kamera &amp; Auto-jepret Pintar:</b> MediaPipe BlazeFace + deteksi warna kulit mencegah wajah terscan, lalu otomatis menjepret saat tulisan soal tajam.</li>
-              <li><b>Format Pembahasan UTBK:</b> Jawaban akhir, konsep/rumus inti, langkah penyelesaian LaTeX, hingga trik cepat &amp; analisis pengecoh.</li>
-              <li><b>Upload PDF / Foto, Baca URL &amp; Chatbot:</b> Semua tersedia di satu halaman tanpa pindah tab.</li>
-              <li><b>Privasi 100% Terjaga:</b> Tanpa login, riwayat hanya tersimpan lokal. Dengan login, riwayat tersinkron aman dilindungi Supabase RLS ketat.</li>
+              <li><b>Kamera HD, Crop &amp; Flash:</b> Potong &amp; putar 90° sebelum dikirim, plus deteksi wajah ML agar Auto-scan tidak memotret wajah.</li>
+              <li><b>Verifikasi Soal Terbaca:</b> Koreksi angka/rumus yang terbaca AI langsung lewat tombol <em>Edit &amp; Kirim Ulang</em> tanpa foto ulang.</li>
+              <li><b>Format Baku UTBK:</b> Highlight Jawaban Akhir terpisah, Konsep/Rumus, Langkah Penyelesaian LaTeX, serta Trik Cepat &amp; Pengecoh.</li>
+              <li><b>Privasi 100% Terjaga:</b> Tanpa login, riwayat hanya tersimpan lokal. Dengan login opsional, riwayat disinkronkan dengan Supabase RLS ketat.</li>
             </ul>
             <div className="study-case">
               <span className="m-label">Arsitektur &amp; Study Case</span>
-              <p>Client Image Compression &amp; MediaPipe ML → Rate-Limited Next.js API Route → Vision AI SSE Streaming → Markdown/KaTeX Renderer &amp; Supabase Auth/RLS.</p>
+              <p>Client Crop/Rotate &amp; Compression (1440px JPEG 0.85) + MediaPipe ML → Rate-Limited Next.js API Route → Vision AI SSE Streaming → Transkripsi/LaTeX Renderer &amp; Supabase Auth/RLS.</p>
             </div>
             {totalSolved !== null && (
               <div className="about-credit">
@@ -960,7 +1131,7 @@ export default function App() {
             </div>
             {user ? (
               <>
-                <p className="about-lead">Masuk sebagai <b>{user.email}</b>. Riwayat soalmu otomatis tersinkron aman antar HP &amp; laptop dan dilindungi RLS ketat (hanya akunmu yang dapat mengaksesnya).</p>
+                <p className="about-lead">Masuk sebagai <b>{user.email}</b>. Riwayat soalmu otomatis tersinkron aman antar HP &amp; laptop dan dilindungi RLS ketat.</p>
                 <button className="ghost danger-btn" onClick={async () => { await signOutUser(); setAuthOpen(false); }}>Keluar dari akun</button>
               </>
             ) : (
@@ -989,14 +1160,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Sidebar Riwayat dengan animasi halus & tombol toggle menempel di border kiri */}
+      {/* Sidebar Riwayat */}
       <aside className={`drawer glass ${drawer ? 'open' : ''}`} aria-hidden={!drawer}>
-        <button
-          className="hist-edge-toggle"
-          onClick={() => setDrawer(v => !v)}
-          title={drawer ? 'Sembunyikan riwayat' : 'Buka riwayat'}
-          aria-label={drawer ? 'Sembunyikan riwayat' : 'Buka riwayat'}
-        >
+        <button className="hist-edge-toggle" onClick={() => setDrawer(v => !v)} title={drawer ? 'Sembunyikan riwayat' : 'Buka riwayat'} aria-label={drawer ? 'Sembunyikan riwayat' : 'Buka riwayat'}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
             {drawer ? <polyline points="9 6 15 12 9 18" /> : <polyline points="15 6 9 12 15 18" />}
           </svg>
@@ -1005,7 +1171,7 @@ export default function App() {
           <div className="d-head">
             <div>
               <b className="serif">Riwayat</b>
-              <span className="db-pill" style={{ marginLeft: 8 }} title={user ? 'Tersinkron privat ke akunmu (RLS ketat)' : 'Hanya tersimpan di browser perangkatmu'}>{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span>
+              <span className="db-pill" style={{ marginLeft: 8 }}>{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span>
             </div>
             <span>
               {shownHist.length > 0 && <button className="ghost sm" onClick={clearCurrentTab}>Hapus {histTab === 'answer' ? 'jawaban' : 'eror'}</button>}
@@ -1021,15 +1187,13 @@ export default function App() {
               Eror <span>{errHist.length}</span>
             </button>
           </div>
-          {!shownHist.length && (
-            <p className="hint">{histTab === 'answer' ? 'Belum ada riwayat jawaban.' : 'Belum ada riwayat eror.'}</p>
-          )}
+          {!shownHist.length && <p className="hint">{histTab === 'answer' ? 'Belum ada riwayat jawaban.' : 'Belum ada riwayat eror.'}</p>}
           {shownHist.map(x => {
             const isErr = histType(x) === 'error';
-            const preview = x.err ? x.err : (x.ans || '').replace(/[*#$]/g, '').slice(0, 140);
+            const preview = x.err ? x.err : (x.ans || '').replace(/\[\/?SOAL_TERBACA\]|[*#$]/gi, '').slice(0, 140);
             return (
               <div key={x.t} className={`h-item ${isErr ? 'is-err' : ''}`} onClick={() => openHistItem(x)}>
-                {x.img ? <img src={x.img} alt="" /> : <div className="h-thumb-tag">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'IMG'}</div>}
+                {x.img ? <img src={x.img} alt="" /> : <div className="h-thumb-tag">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'TXT'}</div>}
                 <div>
                   <div className="h-meta">
                     <small>{new Date(x.t).toLocaleString('id-ID')}</small>
