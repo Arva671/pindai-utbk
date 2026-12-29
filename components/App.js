@@ -9,7 +9,7 @@ import { TH, analyzeFrame, faceRatio, loadFaceDetector, sigDiff, signature } fro
 import CropModal from './CropModal';
 import {
   clearUserScansByStatus, fetchUserScans, getTotalSolved, incrementSolved,
-  isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase,
+  isSupabaseConfigured, saveUserScan, signInWithEmail, signInWithGoogle, signOutUser, signUpWithEmail, supabase, updateUserNickname,
 } from '../lib/supabase';
 
 const Scene = dynamic(() => import('./Scene'), { ssr: false });
@@ -47,6 +47,43 @@ const readHist = () => { try { return JSON.parse(localStorage.hist || '[]'); } c
 const isIncompleteAns = s => /soal kurang lengkap|kurang jelas/i.test(String(s || '').slice(0, 160));
 const histType = x => x.type || (x.err || isIncompleteAns(x.ans) ? 'error' : 'answer');
 
+const readFavs = () => { try { return new Set(JSON.parse(localStorage.pindai_favs || '[]')); } catch { return new Set(); } };
+const writeFavs = set => { try { localStorage.pindai_favs = JSON.stringify([...set].slice(-100)); } catch {} };
+
+function getTimeGreeting() {
+  const h = new Date().getHours();
+  if (h >= 4 && h < 11) return 'Selamat pagi';
+  if (h >= 11 && h < 15) return 'Selamat siang';
+  if (h >= 15 && h < 18) return 'Selamat sore';
+  return 'Selamat malam';
+}
+
+function defaultNickname(u) {
+  if (!u) return '';
+  if (u.user_metadata?.nickname) return String(u.user_metadata.nickname).trim();
+  const raw = u.user_metadata?.full_name || u.user_metadata?.name || (u.email || '').split('@')[0] || '';
+  const first = String(raw).trim().split(/\s+/)[0] || '';
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : '';
+}
+
+function makeSmartTitle(ans, fallback = 'Soal') {
+  const s = String(ans || '');
+  const mSoal = s.match(/\[SOAL_TERBACA\]([\s\S]*?)\[\/SOAL_TERBACA\]/i);
+  const src = mSoal ? mSoal[1] : s.replace(/^\*\*Jawaban[\s\S]*?(?:\n|$)/i, '');
+  const line = src
+    .split('\n')
+    .map(l => l.replace(/[*#>`_~[\]$\\]/g, '').replace(/^(Konsep\s*\/\s*Rumus|Langkah Penyelesaian|Pembahasan|Soal|Diketahui)\s*:\s*/i, '').trim())
+    .find(l => l.length >= 8);
+  if (!line) return fallback;
+  return line.length > 44 ? line.slice(0, 43).trim() + '…' : line;
+}
+
+const GENERIC_TITLES = /^(scan kamera|auto-jepret|auto-scan|soal tersimpan|koreksi soal)$/i;
+function displayTitle(item) {
+  if (item.title && !GENERIC_TITLES.test(item.title.trim())) return item.title;
+  return makeSmartTitle(item.ans, item.title || 'Soal');
+}
+
 function normalizeMath(md) {
   return String(md || '')
     .replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => `$$${m}$$`)
@@ -61,16 +98,26 @@ function parseAnswer(raw) {
     transcribed = mSoal[1].trim();
     rest = rest.replace(mSoal[0], '').trim();
   } else if (/^\[SOAL_TERBACA\]/i.test(rest)) {
-    // sedang streaming blok transkripsi
     transcribed = rest.replace(/^\[SOAL_TERBACA\]\s*/i, '');
     rest = '';
   }
 
   let finalAns = '';
-  const mAns = rest.match(/^\*\*Jawaban\s*:\s*([\s\S]+?)\*\*\s*(?:\n|$)/i);
-  if (mAns) {
-    finalAns = mAns[1].trim();
-    rest = rest.slice(mAns[0].length).trim();
+  // Potong HANYA pada baris pertama yang diawali Jawaban: agar tidak pernah menarik Konsep / Rumus ke kotak emas
+  const lines = rest.split('\n');
+  const firstIdx = lines.findIndex(l => l.trim().length > 0);
+  if (firstIdx !== -1) {
+    const first = lines[firstIdx].trim();
+    const mLine = first.match(/^(?:\*\*)?Jawaban\s*:\s*(.*)$/i);
+    if (mLine) {
+      let val = mLine[1].trim();
+      // Bersihkan ** tak berpasangan di awal/akhir baris hasil format "**Jawaban:** B. ..." atau "**Jawaban: B. ...**"
+      val = val.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '').trim();
+      // Jika masih ada tanda ** ganjil, hapus tanda ** liar agar tidak tampil mentah
+      if (((val.match(/\*\*/g) || []).length % 2) !== 0) val = val.replace(/\*\*/g, '').trim();
+      finalAns = val;
+      rest = lines.slice(firstIdx + 1).join('\n').trim();
+    }
   }
   return { transcribed, finalAns, body: rest };
 }
@@ -114,7 +161,14 @@ export default function App() {
 
   const [editingSoal, setEditingSoal] = useState(false);
   const [soalDraft, setSoalDraft] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [activeHistId, setActiveHistId] = useState(null);
+  const [favs, setFavs] = useState(() => new Set());
+  const [profileMenu, setProfileMenu] = useState(false);
+  const [nickname, setNickname] = useState('');
+  const [nickBanner, setNickBanner] = useState(false);
+  const [editingNick, setEditingNick] = useState(false);
+  const [nickDraft, setNickDraft] = useState('');
+  const [greeting, setGreeting] = useState('Selamat datang');
 
   const [hist, setHist] = useState([]);
   const [histTab, setHistTab] = useState('answer');
@@ -159,21 +213,30 @@ export default function App() {
     const t = document.documentElement.dataset.theme;
     setTheme(t === 'sun' || t === 'orbit' ? t : 'saturn');
     setHist(readHist());
+    setFavs(readFavs());
+    setGreeting(getTimeGreeting());
     setFlipX(localStorage.flipX === '1');
     if (matchMedia('(pointer: coarse)').matches) facing.current = 'environment';
+
+    const syncUser = u => {
+      setUser(u);
+      if (u) {
+        const nick = localStorage.getItem(`nick_${u.id}`) || defaultNickname(u);
+        setNickname(nick);
+        const confirmed = localStorage.getItem(`nick_ok_${u.id}`) === '1' || Boolean(u.user_metadata?.nickname);
+        setNickBanner(!confirmed && Boolean(nick));
+        fetchUserScans().then(rows => setHist(rows));
+      } else {
+        setNickname('');
+        setNickBanner(false);
+        setHist(readHist());
+      }
+    };
+
     if (isSupabaseConfigured && supabase) {
       getTotalSolved().then(n => { if (n !== null) setTotalSolved(n); });
-      supabase.auth.getUser().then(({ data }) => {
-        const u = data?.user || null;
-        setUser(u);
-        if (u) fetchUserScans().then(rows => setHist(rows));
-      });
-      const { data: sub } = supabase.auth.onAuthStateChange((_ev, session) => {
-        const u = session?.user || null;
-        setUser(u);
-        if (u) fetchUserScans().then(rows => setHist(rows));
-        else setHist(readHist());
-      });
+      supabase.auth.getUser().then(({ data }) => syncUser(data?.user || null));
+      const { data: sub } = supabase.auth.onAuthStateChange((_ev, session) => syncUser(session?.user || null));
       return () => sub?.subscription?.unsubscribe();
     }
   }, []);
@@ -309,7 +372,7 @@ export default function App() {
     const t0 = performance.now(); tStart.current = t0;
     const mode = carefulRef.current ? 'teliti' : 'cepat';
     setExpected(readEta(mode)); setElapsed(0); showAlert(null);
-    setEditingSoal(false); setSavedNotice(false);
+    setEditingSoal(false); setActiveHistId(null);
     setStatus('scanning'); setError(''); setAnswer(''); setChatMsgs([]);
     setBadge(sourceType === 'pdf' ? 'Membaca PDF…' : sourceType === 'url' ? 'Membaca halaman…' : 'Membaca rumus…');
 
@@ -351,8 +414,11 @@ export default function App() {
       setBadge(`Selesai · ${dur.toFixed(1)} detik`);
       const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
       const inc = isIncompleteAns(acc);
+      const smartTitle = !GENERIC_TITLES.test(title) && title ? title : makeSmartTitle(acc, title || 'Soal');
+      const ts = Date.now();
+      setActiveHistId(ts);
       pushHist({
-        t: Date.now(), sourceType: sourceType === 'text' ? 'camera' : sourceType, title, url: url || '', img: t, ans: acc,
+        t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc,
         type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '',
       });
     } catch (e) {
@@ -363,7 +429,10 @@ export default function App() {
         setBadge(`Selesai · ${dur.toFixed(1)} detik`);
         const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
         const inc = isIncompleteAns(acc);
-        pushHist({ t: Date.now(), sourceType: sourceType === 'text' ? 'camera' : sourceType, title, url: url || '', img: t, ans: acc, type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
+        const smartTitle = !GENERIC_TITLES.test(title) && title ? title : makeSmartTitle(acc, title || 'Soal');
+        const ts = Date.now();
+        setActiveHistId(ts);
+        pushHist({ t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc, type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
       } else if (e.name === 'AbortError') {
         if (abortRef.current === ctrl) { setStatus('idle'); setBadge('Dibatalkan'); }
       } else {
@@ -605,23 +674,58 @@ export default function App() {
     }
   };
 
-  const openHistItem = x => {
+  const openHistItem = (x, switchToDoc = false) => {
     setChatMsgs([]);
     setEditingSoal(false);
+    setActiveHistId(x.t);
     if (x.err && !x.ans) { setAnswer(''); setError(x.err); setStatus('error'); }
     else { setError(''); setAnswer(x.ans); setStatus('done'); }
-    if (x.img) setActiveDoc({ kind: 'image', title: x.title || 'Soal Tersimpan', preview: x.img });
-    else if (x.url) setActiveDoc({ kind: 'url', title: x.title || x.url, url: x.url });
-    else if (x.sourceType === 'pdf') setActiveDoc({ kind: 'pdf', title: x.title || 'Dokumen PDF', blobUrl: '' });
+    const label = displayTitle(x);
+    if (x.img) setActiveDoc({ kind: 'image', title: label, preview: x.img });
+    else if (x.url) setActiveDoc({ kind: 'url', title: label, url: x.url });
+    else if (x.sourceType === 'pdf') setActiveDoc({ kind: 'pdf', title: label, blobUrl: '' });
+    if (switchToDoc && (x.img || x.url || x.sourceType === 'pdf')) setLeftTab('doc');
     setDrawer(false);
   };
 
   const copy = async () => { await navigator.clipboard.writeText(answer.replace(/\[\/?SOAL_TERBACA\]/gi, '').trim()); setCopied(true); setTimeout(() => setCopied(false), 1200); };
 
-  const manualSaveHist = () => {
-    if (!answer) return;
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 1500);
+  const toggleFav = (id = activeHistId) => {
+    if (!id) return;
+    setFavs(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      writeFavs(next);
+      return next;
+    });
+  };
+
+  const confirmNickname = async (val) => {
+    const clean = String(val || nickname || '').trim().slice(0, 32);
+    if (!clean) return;
+    setNickname(clean);
+    setNickBanner(false);
+    setEditingNick(false);
+    if (user) {
+      localStorage.setItem(`nick_${user.id}`, clean);
+      localStorage.setItem(`nick_ok_${user.id}`, '1');
+      await updateUserNickname(clean);
+    }
+  };
+
+  const handleLogout = async () => {
+    setProfileMenu(false);
+    setAuthOpen(false);
+    await signOutUser();
+    setUser(null);
+    setNickname('');
+    setNickBanner(false);
+    setHist([]);
+    setAnswer('');
+    setActiveDoc(null);
+    setChatMsgs([]);
+    // Hard redirect agar seluruh memori React, cache Next.js, dan sisa riwayat akun bersih 100%
+    window.location.replace('/');
   };
 
   const askPart = () => {
@@ -738,9 +842,34 @@ export default function App() {
             <button className={`ghost sm ${drawer ? 'on-pill' : ''}`} onClick={() => setDrawer(v => !v)}>Riwayat <span>{hist.length}</span></button>
             {isSupabaseConfigured && (
               user ? (
-                <button className="ghost sm user-pill" onClick={() => setAuthOpen(true)} title={`Masuk sebagai ${user.email}`}>
-                  <span className="u-dot" />{(user.user_metadata?.full_name || user.email || 'Akun').split('@')[0].slice(0, 10)}
-                </button>
+                <div className="menu-wrap">
+                  <button className={`ghost sm user-pill ${profileMenu ? 'on-pill' : ''}`} onClick={() => setProfileMenu(v => !v)} title={`Akun: ${user.email}`}>
+                    <span className="u-dot" />{(nickname || defaultNickname(user) || 'Akun').slice(0, 12)} ▾
+                  </button>
+                  {profileMenu && (
+                    <>
+                      <div className="menu-backdrop" onClick={() => { setProfileMenu(false); setEditingNick(false); }} />
+                      <div className="menu-pop glass profile-pop" role="menu">
+                        <span className="m-label">Akun Tersambung</span>
+                        <div className="p-email">{user.email}</div>
+                        {editingNick ? (
+                          <form className="nick-inline" onSubmit={e => { e.preventDefault(); confirmNickname(nickDraft); }}>
+                            <input value={nickDraft} onChange={e => setNickDraft(e.target.value)} placeholder="Nama panggilan…" maxLength={24} autoFocus />
+                            <button type="submit" className="primary sm-btn">Simpan</button>
+                          </form>
+                        ) : (
+                          <button className="m-item" onClick={() => { setNickDraft(nickname); setEditingNick(true); }}>
+                            <span>✎ Ubah Nama Panggilan</span><small>{nickname || '-'}</small>
+                          </button>
+                        )}
+                        <div className="m-div" />
+                        <button className="m-item danger-item" onClick={handleLogout}>
+                          <span>⎋ Logout</span><small>Keluar bersih</small>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               ) : (
                 <button className="auth-cta" onClick={() => { setAuthMsg(''); setAuthMode('login'); setAuthOpen(true); }} title="Opsional: masuk atau daftar akun untuk sinkron riwayat antar perangkat">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -753,6 +882,27 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {nickBanner && user && (
+          <div className="nick-banner glass" role="status">
+            {editingNick ? (
+              <form className="nick-banner-form" onSubmit={e => { e.preventDefault(); confirmNickname(nickDraft); }}>
+                <span>Panggil aku:</span>
+                <input value={nickDraft} onChange={e => setNickDraft(e.target.value)} maxLength={24} placeholder="Nama panggilanmu…" autoFocus />
+                <button type="submit" className="primary sm-btn">Simpan</button>
+                <button type="button" className="ghost sm" onClick={() => setEditingNick(false)}>Batal</button>
+              </form>
+            ) : (
+              <>
+                <span>👋 Enaknya aku panggil <b>{nickname}</b> ya?</span>
+                <div className="row">
+                  <button className="primary sm-btn" onClick={() => confirmNickname(nickname)}>Ya, lanjut</button>
+                  <button className="ghost sm" onClick={() => { setNickDraft(nickname); setEditingNick(true); }}>Ubah nama</button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         <main className={`workspace ${camHidden ? 'cam-hidden' : ''}`}>
           {/* Bar tipis di atas jawaban saat kamera dilipat (menampilkan thumbnail soal + Scan Baru) */}
@@ -924,21 +1074,20 @@ export default function App() {
                     })}
                   </div>
                 </div>
-              ) : (
+              ) : null}
+
+              {/* Quick Switcher SOAL TERSIMPAN selalu mudah dijangkau di bawah kamera tanpa buka drawer Riwayat */}
+              {ansHist.length > 0 && (
                 <div className="saved-strip glass">
                   <div className="s-head"><span className="label">Soal Tersimpan</span><span className="db-pill">{user ? '☁ Sinkron · Privat' : '🔒 Privat · Lokal'}</span></div>
-                  {!ansHist.length ? (
-                    <p className="hint">Belum ada soal tersimpan.</p>
-                  ) : (
-                    <div className="s-list">
-                      {ansHist.slice(0, 10).map(x => (
-                        <button key={x.t} className="s-chip" onClick={() => openHistItem(x)}>
-                          {x.img ? <img src={x.img} alt="" /> : <span className="s-badge">{x.sourceType === 'pdf' ? 'PDF' : 'URL'}</span>}
-                          <span>{x.title || x.ans.replace(/[*#$]/g, '').slice(0, 32)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <div className="s-list">
+                    {ansHist.slice(0, 8).map(x => (
+                      <button key={x.t} className={`s-chip ${activeHistId === x.t ? 'active-chip' : ''}`} onClick={() => openHistItem(x, true)}>
+                        {x.img ? <img src={x.img} alt="" /> : <span className="s-badge">{x.sourceType === 'pdf' ? 'PDF' : x.sourceType === 'url' ? 'URL' : 'TXT'}</span>}
+                        <span className="s-title">{favs.has(x.t) ? '★ ' : ''}{displayTitle(x)}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -949,6 +1098,7 @@ export default function App() {
               <span className="label">Jawaban &amp; Chat</span>
               {!showBigOrb && <div className="mini-orb"><MiniOrb status={status} mode={theme} /></div>}
               {isBusy && <span className="eta-s">{etaText}</span>}
+              {!isBusy && answer && !isIncomplete && <span className="saved-pill">✓ Tersimpan</span>}
               {!isBusy && isIncomplete && <span className="warn-pill">Soal kurang lengkap</span>}
               <span className="grow" />
               {isBusy && !chatBusy && <button className="ghost sm" onClick={cancelSolve}>Batal</button>}
@@ -978,9 +1128,13 @@ export default function App() {
 
               {!isBusy && status !== 'error' && !answer && !chatMsgs.length && (
                 <div className="placeholder">
-                  <p className="serif">Belum ada soal.</p>
-                  <p>Scan lewat kamera, upload PDF/foto, tempel URL, atau coba langsung contoh soal UTBK:</p>
+                  <p className="serif">{greeting}{nickname ? `, ${nickname}` : ''}!</p>
+                  <p>Siap taklukkan soal UTBK apa hari ini? Mulai langsung lewat kamera atau coba contoh soal:</p>
                   <div className="sample-grid">
+                    <button className="sample-btn primary-sample" onClick={() => { setCamHidden(false); setLeftTab('camera'); if (!live) startCam(); }}>
+                      <span>📷 Mulai Cepat</span>
+                      <b>Scan Kamera</b>
+                    </button>
                     {SAMPLE_QUESTIONS.map(s => (
                       <button key={s.tag} className="sample-btn" onClick={() => trySample(s)}>
                         <span>✦ Coba Contoh</span>
@@ -1034,7 +1188,11 @@ export default function App() {
               {answer && !isBusy && (
                 <div className="ans-actions">
                   <button className="ghost sm" onClick={copy}>{copied ? '✓ Tersalin' : 'Salin'}</button>
-                  <button className="ghost sm" onClick={manualSaveHist}>{savedNotice ? '✓ Tersimpan di Riwayat' : 'Simpan ke Riwayat'}</button>
+                  {activeHistId && (
+                    <button className={`ghost sm ${favs.has(activeHistId) ? 'on-pill' : ''}`} onClick={() => toggleFav(activeHistId)}>
+                      {favs.has(activeHistId) ? '★ Ditandai Favorit' : '☆ Tandai Favorit'}
+                    </button>
+                  )}
                   <button className="ghost sm" onClick={askPart}>Tanya Bagian Ini</button>
                 </div>
               )}
@@ -1132,7 +1290,7 @@ export default function App() {
             {user ? (
               <>
                 <p className="about-lead">Masuk sebagai <b>{user.email}</b>. Riwayat soalmu otomatis tersinkron aman antar HP &amp; laptop dan dilindungi RLS ketat.</p>
-                <button className="ghost danger-btn" onClick={async () => { await signOutUser(); setAuthOpen(false); }}>Keluar dari akun</button>
+                <button className="ghost danger-btn" onClick={handleLogout}>Keluar dari akun</button>
               </>
             ) : (
               <>
@@ -1197,9 +1355,10 @@ export default function App() {
                 <div>
                   <div className="h-meta">
                     <small>{new Date(x.t).toLocaleString('id-ID')}</small>
+                    {favs.has(x.t) && <span className="h-fav">★ Favorit</span>}
                     {isErr && <span className="h-tag">{x.reason || (x.err ? 'Eror' : 'Kurang lengkap')}</span>}
                   </div>
-                  <p>{preview}</p>
+                  <p><b>{displayTitle(x)}</b> — {preview}</p>
                 </div>
               </div>
             );
