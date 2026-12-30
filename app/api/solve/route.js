@@ -2,34 +2,23 @@ import { checkRateLimit, getClientIp } from '../../../lib/rateLimit';
 
 export const maxDuration = 120;
 
-const SYSTEM = `Kamu adalah tutor ahli UTBK & lintas mata pelajaran (Penalaran Matematika, Literasi, Fisika, Kimia, Biologi, Ekonomi, Bahasa, dll) untuk siswa Indonesia.
-Sumber soal bisa berupa foto kamera, file gambar/PDF tugas, teks dari halaman website, atau teks soal langsung.
+const OCR_SYSTEM = `Kamu adalah sistem OCR khusus soal UTBK. Transkrip seluruh teks, pilihan ganda (A-E), dan angka dari gambar secara akurat. Ubah semua rumus matematika, pecahan, akar, dan pangkat ke format LaTeX ($...$ untuk inline, $$...$$ untuk blok). Jika ada grafik, tabel, atau bangun datar/geometri, deskripsikan secara detail (titik koordinat, panjang sisi, sudut, label, dan hubungannya). Jika foto tampak terbalik kiri-kanan (mirror), bayangkan dibalik ke posisi normal lalu transkrip seperti biasa. Jika gambar terlalu buram/gelap/tidak memuat soal yang terbaca, balas singkat diawali [TIDAK_TERBACA] diikuti alasannya. JANGAN menjawab soalnya, cukup keluarkan hasil transkrip yang rapi dan lengkap.`;
 
-ATURAN PRIORITAS TINGGI:
-1. CATATAN PENGGUNA WAJIB DIPATUHI: Jika pengguna menulis "Catatan" khusus (misalnya "caranya aja", "jelaskan dari dasar", "beri soal mirip", "jawab nomor 2 saja"), IKUTI instruksi catatan tersebut sepenuhnya — catatan pengguna mengalahkan format bawaan.
-2. DILARANG MENEBAK / MENGARANG (ANTI-HALUSINASI): Jika gambar soal terpotong, kurang lengkap (ada angka, kalimat, pertanyaan, atau data penting yang hilang), atau tulisan terlalu buram sehingga tidak bisa dibaca pasti, JANGAN menebak jawaban. Langsung tulis di baris pertama:
-   **Soal kurang lengkap / kurang jelas**
-   Lalu jelaskan singkat (1–2 kalimat) bagian mana yang terpotong/buram dan sarankan langkah perbaikan (mis. dekatkan kamera atau tambah cahaya).
-3. GAMBAR TERBALIK / MIRROR: Jika foto dari webcam tampak terbalik kiri-kanan (mirror) atau sedikit miring, bayangkan dibalik ke posisi normal dan baca dengan teliti.
+const SOLVER_SYSTEM = `Kamu adalah tutor UTBK profesional yang sangat teliti (khususnya Penalaran Matematika, Pengetahuan Kuantitatif, dan Penalaran Umum). Kerjakan soal langkah demi langkah secara sistematis. Cek ulang setiap operasi hitung sebelum menyimpulkan.
 
-FORMAT BAKU UTBK (gunakan jika soal terbaca lengkap):
-1. Jika input berupa gambar/PDF/URL, awali dengan blok transkripsi persis soalnya agar pengguna bisa memverifikasi hasil bacaan:
-   [SOAL_TERBACA]
-   (Transkripsikan teks soal, rumus dalam LaTeX, pilihan A–E, dan deskripsi singkat grafik/tabel jika ada)
-   [/SOAL_TERBACA]
-2. Setelah itu (atau di baris pertama jika input sudah berupa teks langsung):
-   **Jawaban: ...** (untuk pilihan ganda tulis huruf + isinya — kecualikan jika catatan meminta "caranya aja").
-3. **Konsep / Rumus:** sebutkan konsep atau rumus inti yang dipakai secara singkat.
-4. **Langkah Penyelesaian:** uraikan langkah demi langkah secara runtut, jelas, dan sudah dicek ulang hitungannya.
-5. **Trik Cepat / Pengecoh:** berikan trik singkat atau jelaskan jebakan umum/kenapa opsi lain salah.
-- Gunakan Markdown dan LaTeX: $...$ untuk rumus inline dan $$...$$ untuk rumus blok.`;
+Jika pengguna memberikan "Catatan Khusus" (misalnya "caranya aja tanpa jawaban", "jelaskan dari dasar", "beri soal mirip"), PATUHI catatan tersebut sebagai prioritas utama.
+Jika teks soal jelas-jelas terpotong atau data penting hilang sehingga mustahil dihitung pasti, JANGAN menebak—tulis "**Soal kurang lengkap / kurang jelas**" dan sebutkan data yang kurang.
 
-const CHAINS = {
-  cepat: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'],
-  teliti: ['gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite'],
-};
+Format jawaban akhir dengan struktur baku:
+1) **Konsep / Rumus yang Dipakai**
+2) **Langkah Penyelesaian** (gunakan LaTeX $...$ dan $$...$$ untuk rumus)
+3) **Cek Ulang Singkat**
+4) **Jawaban Akhir** (sebutkan opsi A-E beserta isinya jika pilihan ganda)`;
 
-const err = (status, error) => Response.json({ error }, { status });
+const OCR_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'];
+const SOLVER_MODEL = 'deepseek-v4.1-flash-1214';
+
+const err = (status, error, extra = {}) => Response.json({ error, ...extra }, { status });
 
 async function fetchPageText(rawUrl, signal) {
   let parsed;
@@ -55,8 +44,128 @@ async function fetchPageText(rawUrl, signal) {
     .replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ')
     .trim();
-  if (text.length < 25) throw new Error('Halaman tidak memuat teks soal yang bisa dibaca (mungkin butuh login atau dirender JS).');
-  return text.slice(0, 14000);
+  if (text.length < 25) throw new Error('Halaman tidak memuat teks soal yang bisa dibaca.');
+  return text.slice(0, 12000);
+}
+
+/* ---- TAHAP 1: OCR / Vision dengan Gemini Flash ---- */
+async function runGeminiOCR({ mimeType, base64Data, apiKey, signal }) {
+  const payload = {
+    systemInstruction: { parts: [{ text: OCR_SYSTEM }] },
+    contents: [{
+      role: 'user',
+      parts: [
+        { inline_data: { mime_type: mimeType, data: base64Data } },
+        { text: mimeType === 'application/pdf' ? 'Transkripsikan seluruh soal pada PDF ini.' : 'Transkripsikan soal pada gambar ini secara lengkap dan akurat.' },
+      ],
+    }],
+    generationConfig: { temperature: 0.1 },
+  };
+
+  let lastStatus = 502, lastErr = 'Gagal membaca gambar dengan Gemini Vision.';
+  for (const model of OCR_MODELS) {
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const text = (data.candidates?.[0]?.content?.parts || [])
+          .filter(p => !p.thought)
+          .map(p => p.text || '')
+          .join('')
+          .trim();
+        if (text) return { text, model };
+        lastErr = 'Gemini tidak menghasilkan teks transkrip. Coba foto lebih dekat dan terang.';
+        continue;
+      }
+      lastStatus = r.status;
+      lastErr = r.status === 429
+        ? 'Batas baca gambar Gemini sedang penuh — tunggu beberapa detik lalu coba lagi.'
+        : (data.error?.message || `Gagal membaca gambar (HTTP ${r.status}).`);
+      if (![400, 404, 429, 500, 503].includes(r.status)) break;
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      lastErr = 'Koneksi ke Gemini Vision terganggu: ' + e.message;
+    }
+  }
+  const e = new Error(lastErr);
+  e.status = lastStatus;
+  throw e;
+}
+
+/* ---- TAHAP 2: Reasoning & Pembahasan UTBK dengan DeepSeek via The Store ---- */
+async function runDeepSeekSolver({ extractedText, note, baseUrl, apiKey, signal }) {
+  const userContent = note
+    ? `Berikut soal yang harus dibahas:\n\n${extractedText}\n\nCATATAN KHUSUS PENGGUNA (WAJIB DIIKUTI): ${note}`
+    : `Berikut soal yang harus dibahas:\n\n${extractedText}`;
+
+  const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const r = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: SOLVER_MODEL,
+      messages: [
+        { role: 'system', content: SOLVER_SYSTEM },
+        { role: 'user', content: userContent },
+      ],
+      temperature: 0.15,
+    }),
+    signal,
+  });
+
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    let msg = data.error?.message || `Gagal memproses jawaban di DeepSeek (HTTP ${r.status}).`;
+    if (r.status === 429) msg = 'Batas kuota DeepSeek (20 RPM trial) sedang penuh — tunggu beberapa detik lalu coba lagi.';
+    else if (r.status >= 500) msg = 'Server DeepSeek sedang sibuk — coba lagi sebentar ya.';
+    const e = new Error(msg);
+    e.status = r.status;
+    throw e;
+  }
+
+  const solution = String(data.choices?.[0]?.message?.content || '').trim();
+  if (!solution) {
+    const e = new Error('DeepSeek tidak mengembalikan jawaban. Silakan coba lagi.');
+    e.status = 502;
+    throw e;
+  }
+  return { solution, model: data.model || SOLVER_MODEL };
+}
+
+/* ---- Parse input JSON atau FormData ---- */
+async function parseRequest(req) {
+  const ct = req.headers.get('content-type') || '';
+  if (ct.includes('multipart/form-data')) {
+    const fd = await req.formData();
+    const note = String(fd.get('note') || '').trim().slice(0, 500);
+    const url = String(fd.get('url') || '').trim();
+    const text = String(fd.get('text') || '').trim();
+    const uploaded = fd.get('image') || fd.get('file');
+    let dataUri = '';
+    if (uploaded && typeof uploaded === 'object' && 'arrayBuffer' in uploaded) {
+      const buf = Buffer.from(await uploaded.arrayBuffer());
+      const mime = uploaded.type || 'image/jpeg';
+      dataUri = `data:${mime};base64,${buf.toString('base64')}`;
+    } else if (typeof uploaded === 'string') {
+      dataUri = uploaded;
+    }
+    return { dataUri, url, text, note };
+  }
+  const body = await req.json().catch(() => ({}));
+  return {
+    dataUri: body.file || body.image || '',
+    url: String(body.url || '').trim(),
+    text: String(body.text || '').trim(),
+    note: String(body.note || '').trim().slice(0, 500),
+  };
 }
 
 export async function POST(req) {
@@ -68,107 +177,67 @@ export async function POST(req) {
     );
   }
 
-  const key = process.env.GEMINI_API_KEY;
-  if (!key || key === 'ISI_API_KEY_KAMU') return err(500, 'GEMINI_API_KEY belum diisi di file .env');
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const theStoreKey = process.env.THESTORE_API_KEY;
+  const theStoreUrl = process.env.THESTORE_BASE_URL || 'https://trial.thestore.cloud/v1';
 
-  const body = await req.json().catch(() => ({}));
-  const { image = '', file = '', url = '', text = '', note = '', mode = 'cepat' } = body;
-  const cleanNote = String(note || '').trim().slice(0, 500);
-  const noteBlock = cleanNote ? `\n\nINSTRUKSI KHUSUS PENGGUNA (WAJIB DIIKUTI): ${cleanNote}` : '';
+  if (!theStoreKey) return err(500, 'THESTORE_API_KEY belum dikonfigurasi di server (.env.local / Vercel Env).');
 
-  const parts = [];
-  const dataUri = file || image;
-  if (dataUri) {
-    const m = dataUri.match(/^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,(.+)$/s);
-    if (!m) return err(400, 'Format file tidak didukung. Gunakan JPG, PNG, WEBP, atau PDF.');
-    parts.push({ inline_data: { mime_type: m[1], data: m[2] } });
-    parts.push({
-      text: (m[1] === 'application/pdf'
-        ? 'Transkripsikan lalu jawab soal pada dokumen PDF tugas ini dengan jelas.'
-        : 'Transkripsikan lalu jawab soal pada gambar ini jika soalnya lengkap dan terbaca jelas.') + noteBlock,
-    });
-  } else if (url) {
-    try {
-      const pageText = await fetchPageText(String(url).trim(), req.signal);
-      parts.push({ text: `Berikut teks dari halaman web (${url}):\n\n${pageText}\n\nIdentifikasi soal yang ada pada halaman tersebut lalu jawab dengan jelas.${noteBlock}` });
-    } catch (e) {
-      return err(400, e.message || 'Gagal membaca URL.');
-    }
-  } else if (String(text || '').trim()) {
-    parts.push({ text: `Jawab soal berikut secara runtut sesuai format UTBK:\n\n${String(text).trim().slice(0, 6000)}${noteBlock}` });
-  } else {
-    return err(400, 'Kirim gambar, file PDF, URL, atau teks soal.');
+  let parsed;
+  try {
+    parsed = await parseRequest(req);
+  } catch {
+    return err(400, 'Format request tidak valid.');
   }
 
-  const base = {
-    systemInstruction: { parts: [{ text: SYSTEM }] },
-    contents: [{ role: 'user', parts }],
-  };
-  const withThink = { ...base, generationConfig: { temperature: 0.15, thinkingConfig: { thinkingLevel: mode === 'teliti' ? 'medium' : 'low' } } };
-  const noThink = { ...base, generationConfig: { temperature: 0.15 } };
+  const { dataUri, url, text, note } = parsed;
+  let extractedText = '';
+  let ocrModel = null;
 
-  const models = [...new Set([...(CHAINS[mode] || CHAINS.cepat), process.env.GEMINI_MODEL].filter(Boolean))];
-  let lastStatus = 502, lastErr = 'Gagal menghubungi AI.';
-
-  const call = (model, payload) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify(payload),
-    signal: req.signal,
-  });
-
-  const extractLine = line => {
-    if (!line.startsWith('data:')) return { text: '', done: false };
-    try {
-      const j = JSON.parse(line.slice(5));
-      const c = j.candidates?.[0];
-      const t = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
-      return { text: t, done: Boolean(c?.finishReason) };
-    } catch { return { text: '', done: false }; }
-  };
-
-  for (const model of models) {
-    try {
-      let r = await call(model, withThink);
-      if (r.status === 400) r = await call(model, noThink);
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        lastStatus = r.status; lastErr = d.error?.message || 'Error dari AI.';
-        if (![400, 404, 429, 500, 503].includes(r.status)) break;
-        continue;
+  try {
+    // TAHAP 1: Ekstraksi teks soal
+    if (dataUri) {
+      if (!geminiKey || geminiKey === 'ISI_API_KEY_KAMU') {
+        return err(500, 'GEMINI_API_KEY belum dikonfigurasi di server.');
       }
+      const m = dataUri.match(/^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,(.+)$/s);
+      if (!m) return err(400, 'Format file tidak didukung. Gunakan JPG, PNG, WEBP, atau PDF.');
+      const ocr = await runGeminiOCR({ mimeType: m[1], base64Data: m[2], apiKey: geminiKey, signal: req.signal });
+      extractedText = ocr.text;
+      ocrModel = ocr.model;
 
-      const enc = new TextEncoder(), dec = new TextDecoder();
-      const reader = r.body.getReader();
-      let buf = '';
-      const stream = new ReadableStream({
-        async pull(ctrl) {
-          const { done, value } = await reader.read();
-          if (done) {
-            if (buf.trim()) {
-              const tail = extractLine(buf.trim());
-              if (tail.text) ctrl.enqueue(enc.encode(tail.text));
-            }
-            return ctrl.close();
-          }
-          buf += dec.decode(value, { stream: true });
-          const lines = buf.split('\n'); buf = lines.pop();
-          for (const l of lines) {
-            const parsed = extractLine(l.trim());
-            if (parsed.text) ctrl.enqueue(enc.encode(parsed.text));
-            if (parsed.done) {
-              reader.cancel().catch(() => {});
-              return ctrl.close();
-            }
-          }
-        },
-        cancel() { reader.cancel().catch(() => {}); },
-      });
-      return new Response(stream, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Model': model } });
-    } catch (e) {
-      if (e.name === 'AbortError') return err(499, 'Scan dibatalkan.');
-      lastErr = 'Gagal menghubungi AI: ' + e.message;
+      if (/^\[TIDAK_TERBACA\]/i.test(extractedText)) {
+        const reason = extractedText.replace(/^\[TIDAK_TERBACA\]\s*/i, '').trim() || 'Gambar terlalu buram atau tidak memuat soal.';
+        return Response.json({
+          extractedText: '',
+          solution: `**Soal kurang lengkap / kurang jelas**\n\n${reason}\n\nCoba dekatkan kamera, pastikan pencahayaan cukup, lalu scan ulang.`,
+          models: { ocr: ocrModel, solver: null },
+        });
+      }
+    } else if (url) {
+      extractedText = await fetchPageText(url, req.signal);
+    } else if (text) {
+      extractedText = text.slice(0, 6000);
+    } else {
+      return err(400, 'Kirim gambar, file PDF, URL, atau teks soal.');
     }
+
+    // TAHAP 2: Jawab & Bahas Soal via DeepSeek (The Store)
+    const { solution, model: solverModel } = await runDeepSeekSolver({
+      extractedText,
+      note,
+      baseUrl: theStoreUrl,
+      apiKey: theStoreKey,
+      signal: req.signal,
+    });
+
+    return Response.json({
+      extractedText,
+      solution,
+      models: { ocr: ocrModel, solver: solverModel },
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') return err(499, 'Scan dibatalkan.');
+    return err(e.status || 502, e.message || 'Terjadi kendala saat memproses soal.', extractedText ? { extractedText } : {});
   }
-  return err(lastStatus, lastErr);
 }

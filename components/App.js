@@ -112,11 +112,12 @@ function parseAnswer(raw) {
   }
 
   let finalAns = '';
+  // Format A: baris pertama "**Jawaban: ...**"
   const lines = rest.split('\n');
   const firstIdx = lines.findIndex(l => l.trim().length > 0);
   if (firstIdx !== -1) {
     const first = lines[firstIdx].trim();
-    const mLine = first.match(/^(?:\*\*)?Jawaban\s*:\s*(.*)$/i);
+    const mLine = first.match(/^(?:\*\*)?Jawaban(?:\s+Akhir)?\s*:\s*(.*)$/i);
     if (mLine) {
       let val = mLine[1].trim().replace(/^\*+\s*/, '').replace(/\s*\*+$/, '').trim();
       if (((val.match(/\*\*/g) || []).length % 2) !== 0) val = val.replace(/\*\*/g, '').trim();
@@ -125,17 +126,27 @@ function parseAnswer(raw) {
     }
   }
 
-  // Pisahkan bagian Konsep/Rumus, Langkah Penyelesaian, dan Trik Cepat/Pengecoh jika terdeteksi
+  // Format B (DeepSeek 4-tahap): "4) **Jawaban Akhir**" di bagian bawah
+  if (!finalAns) {
+    const reFinalSec = /(?:^|\n)(?:4\)|4\.|#{1,3})?\s*\*{0,2}Jawaban\s+Akhir\*{0,2}\s*:?\s*\n?([\s\S]+)$/i;
+    const fm = rest.match(reFinalSec);
+    if (fm && fm.index !== undefined) {
+      finalAns = fm[1].trim().replace(/^\*+\s*/, '').replace(/\s*\*+$/, '').trim();
+      rest = rest.slice(0, fm.index).trim();
+    }
+  }
+
+  // Pisahkan bagian Konsep/Rumus, Langkah Penyelesaian, dan Cek Ulang / Trik Cepat
   let concept = '', steps = rest, trick = '';
-  const reTrick = /(?:^|\n)(?:#{1,3}\s*|\*\*)?Trik Cepat(?:\s*\/\s*Pengecoh)?\s*:?\*?\*?\s*\n?/i;
+  const reTrick = /(?:^|\n)(?:3\)|3\.|#{1,3})?\s*\*{0,2}(?:Cek Ulang Singkat|Trik Cepat(?:\s*\/\s*Pengecoh)?)\*{0,2}\s*:?\s*\n?/i;
   const trickMatch = steps.match(reTrick);
   if (trickMatch && trickMatch.index !== undefined) {
     trick = steps.slice(trickMatch.index + trickMatch[0].length).trim();
     steps = steps.slice(0, trickMatch.index).trim();
   }
 
-  const reConcept = /(?:^|\n)(?:#{1,3}\s*|\*\*)?Konsep(?:\s*\/\s*Rumus)?\s*:?\*?\*?\s*\n?/i;
-  const reSteps = /(?:^|\n)(?:#{1,3}\s*|\*\*)?(?:Langkah Penyelesaian|Pembahasan)\s*:?\*?\*?\s*\n?/i;
+  const reConcept = /(?:^|\n)(?:1\)|1\.|#{1,3})?\s*\*{0,2}Konsep(?:\s*\/\s*Rumus(?:\s+yang\s+Dipakai)?)?\*{0,2}\s*:?\s*\n?/i;
+  const reSteps = /(?:^|\n)(?:2\)|2\.|#{1,3})?\s*\*{0,2}(?:Langkah Penyelesaian|Pembahasan)\*{0,2}\s*:?\s*\n?/i;
   const cMatch = steps.match(reConcept);
   const sMatch = steps.match(reSteps);
   if (cMatch && cMatch.index !== undefined && sMatch && sMatch.index !== undefined && cMatch.index < sMatch.index) {
@@ -466,33 +477,24 @@ export default function App() {
         body: JSON.stringify({ image, file, url, text, note: noteRef.current, mode }),
         signal: ctrl.signal,
       });
+      const j = await r.json().catch(() => ({}));
       if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
+        if (j.extractedText) {
+          setAnswer(`[SOAL_TERBACA]\n${j.extractedText}\n[/SOAL_TERBACA]`);
+        }
         throw new Error(j.error || 'Terjadi kesalahan pada server.');
       }
-      const reader = r.body.getReader(), dec = new TextDecoder();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!acc) {
-          setStatus('streaming');
-          setBadge(`Menyusun langkah · ${((performance.now() - t0) / 1000).toFixed(1)}s`);
-        }
-        acc += dec.decode(value, { stream: true });
-        setAnswer(acc);
-        if (nearBottomRef.current && ansBody.current) {
-          ansBody.current.scrollTop = ansBody.current.scrollHeight;
-        }
-        armIdle();
-      }
-      clearTimeout(idleTimer);
-      if (!acc.trim()) throw new Error('AI tidak mengembalikan jawaban. Coba ulang.');
+      const extracted = String(j.extractedText || '').trim();
+      const solution = String(j.solution || '').trim();
+      if (!solution) throw new Error('AI tidak mengembalikan jawaban. Coba ulang.');
+      const acc = extracted ? `[SOAL_TERBACA]\n${extracted}\n[/SOAL_TERBACA]\n\n${solution}` : solution;
+      setAnswer(acc);
       const dur = (performance.now() - t0) / 1000;
       setStatus('done');
       pushEta(mode, dur);
       setBadge(`Selesai · ${dur.toFixed(1)} detik`);
       const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
-      const inc = isIncompleteAns(acc);
+      const inc = isIncompleteAns(solution);
       const smartTitle = !GENERIC_TITLES.test(title) && title ? title : makeSmartTitle(acc, title || 'Soal');
       const ts = Date.now(), hid = makeId();
       setActiveHistId(hid);
@@ -502,17 +504,7 @@ export default function App() {
       });
     } catch (e) {
       clearTimeout(idleTimer);
-      if (ctrl.signal.reason === 'stream-idle' && acc.trim()) {
-        const dur = (performance.now() - t0) / 1000;
-        setStatus('done');
-        setBadge(`Selesai · ${dur.toFixed(1)} detik`);
-        const t = previewImg ? await thumb(previewImg) : (image ? await thumb(image) : '');
-        const inc = isIncompleteAns(acc);
-        const smartTitle = !GENERIC_TITLES.test(title) && title ? title : makeSmartTitle(acc, title || 'Soal');
-        const ts = Date.now(), hid = makeId();
-        setActiveHistId(hid);
-        pushHist({ id: hid, t: ts, sourceType: sourceType === 'text' ? 'camera' : sourceType, title: smartTitle, url: url || '', img: t, ans: acc, messages: [], type: inc ? 'error' : 'answer', reason: inc ? 'Kurang lengkap' : '' });
-      } else if (e.name === 'AbortError') {
+      if (e.name === 'AbortError') {
         if (abortRef.current === ctrl) { setStatus('idle'); setBadge('Dibatalkan'); }
       } else {
         const nice = friendlyError(e.message);
@@ -1316,10 +1308,10 @@ export default function App() {
                 </div>
               )}
 
-              {/* 4. Callout Trik Cepat / Pengecoh */}
+              {/* 4. Callout Cek Ulang Singkat / Trik Cepat */}
               {parsed.trick && (
                 <div className="trick-card">
-                  <div className="sec-head"><Ic.Bulb width={14} height={14} /> Trik Cepat &amp; Pengecoh</div>
+                  <div className="sec-head"><Ic.Bulb width={14} height={14} /> Cek Ulang &amp; Trik</div>
                   <div className="md"><ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{normalizeMath(parsed.trick)}</ReactMarkdown></div>
                 </div>
               )}
