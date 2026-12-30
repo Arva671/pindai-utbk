@@ -247,7 +247,7 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
 .eta-s{font:12px var(--mono),monospace;color:var(--accent)}
 .warn-pill{font:11.5px var(--mono),monospace;padding:3px 10px;border-radius:999px;background:rgba(217,119,6,.18);color:#f59e0b;border:1px solid rgba(245,158,11,.35)}
 [data-theme=sun] .warn-pill{color:#b45309}
-.a-body{flex:1;overflow:auto;padding:22px 26px 30px}
+.a-body{flex:1;overflow-x:hidden;overflow-y:auto;padding:22px 26px 30px;max-width:100%;min-width:0}
 .placeholder{color:var(--muted);padding-top:12vh;text-align:center}
 .placeholder .serif{font-size:30px;color:var(--ink);margin-bottom:6px}
 
@@ -261,15 +261,16 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
 .bar{width:min(320px,80%);height:4px;border-radius:9px;background:var(--line);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--accent);transition:width .15s linear}
 
-.md>:first-child{font:400 clamp(21px,2.1vw,28px)/1.35 var(--serif),serif;margin-bottom:18px;padding-bottom:16px;border-bottom:1px dashed var(--line)}
-.md>:first-child strong{font-weight:600;color:var(--accent)}
+.md{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
 .md p{margin:0 0 12px}
 .md h1,.md h2,.md h3{font:600 16.5px var(--sans),sans-serif;margin:18px 0 8px}
 .md ul,.md ol{padding-left:22px;margin-bottom:12px}
 .md li{margin:4px 0}
-.md code{background:var(--code);padding:2px 6px;border-radius:5px;font:13px var(--mono),monospace}
+.md code{background:var(--code);padding:2px 6px;border-radius:5px;font:13px var(--mono),monospace;word-break:break-all}
+.md pre{max-width:100%;overflow-x:auto;padding:10px 12px;border-radius:10px;background:var(--code);margin:10px 0}
 .md table{border-collapse:collapse;margin:10px 0;display:block;overflow-x:auto;max-width:100%}.md td,.md th{border:1px solid var(--line);padding:5px 10px}
-.md .katex-display{overflow-x:auto;overflow-y:hidden;padding:4px 0}
+.md .katex-display{max-width:100%;overflow-x:auto;overflow-y:hidden;padding:4px 0}
+.md .katex{max-width:100%;white-space:normal}
 .err{color:#e0513c}
 
 /* === HISTORY DRAWER (SMOOTH SLIDE + EDGE TOGGLE) === */
@@ -381,8 +382,11 @@ input:checked+.sw::after{transform:translateX(16px);background:var(--accent-ink)
   .toggle{font-size:13px;gap:8px}.toggle em{display:none}
   .note,.chat-bar input,.url-bar input{font-size:16px}
 
-  .a-head{padding:11px 14px;gap:8px;flex-wrap:wrap}
-  .a-body{padding:16px 16px 22px}
+  .a-head{padding:10px 12px;gap:6px;flex-wrap:nowrap}
+  .a-head .label{font-size:11px;white-space:nowrap}
+  .a-head .saved-pill{font-size:10.5px;padding:2px 7px;white-space:nowrap}
+  .a-head .ghost.sm{padding:4px 9px;font-size:11.5px;white-space:nowrap}
+  .a-body{padding:14px 14px 22px}
   .big-orb{width:170px;height:170px}
   .eta{font-size:22px}
   .chat-bar{padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px))}
